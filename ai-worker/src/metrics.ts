@@ -1,7 +1,7 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { fingerprint, maskText, MASKING_VERSION, promptVersion, sha256 } from '../../shared/metrics'
 import { aiDrafts, draftMetrics } from './db/schema'
-import { withTenant } from './db/with-tenant'
+import type { TenantTx } from './db/with-tenant'
 import { BASE_SYSTEM_PROMPT, LANGUAGE_DIRECTIVE } from './prompt'
 
 export interface DraftMetricInput {
@@ -27,10 +27,11 @@ export interface DraftMetricInput {
 }
 
 // #116: 生成した版ごとに 1 行。本文はマスキングしてから書く。例外は外へ出さない。
-export async function recordDraftMetric(input: DraftMetricInput): Promise<void> {
+// 呼び出し元のトランザクション内で savepoint を使うので、失敗しても下書きの更新は残る。
+export async function recordDraftMetric(outer: TenantTx, input: DraftMetricInput): Promise<void> {
   const { tenantId, conversationId } = input
   try {
-    await withTenant(tenantId, async (tx) => {
+    await outer.transaction(async (tx) => {
       const [draft] = await tx
         .select({ id: aiDrafts.id })
         .from(aiDrafts)
@@ -50,6 +51,8 @@ export async function recordDraftMetric(input: DraftMetricInput): Promise<void> 
 
       const fp = fingerprint(input.draftBody)
       await tx.insert(draftMetrics).values({
+        // now() はトランザクション開始時刻なので、並行ジョブでは書いた順と逆になりうる
+        createdAt: sql`clock_timestamp()`,
         tenantId,
         conversationId,
         draftId: draft.id,

@@ -277,7 +277,9 @@ async function generateDraft(input: {
       latestInboundIdAtStart = latestInbound.id
     }
 
-    // Conversation settings + page custom_prompt + page price_guide
+    // Conversation settings + page custom_prompt + page price_guide.
+    // #123: 失敗した文は Postgres のトランザクション全体を中断させるので、try/catch だけでは
+    // 後続のクエリが 25P02 になる。fail-open するクエリは savepoint (tx.transaction) で包む。
     let convoSettings: {
       summary: string | null
       lastSummarizedAt: Date | null
@@ -286,36 +288,54 @@ async function generateDraft(input: {
       pageCustomPrompt: string | null
       pagePriceGuide: string | null
       customerName: string | null
-      priceGuideDataAsOf: string | null
-      priceGuideDataAsOfSource: string | null
     } | null = null
 
-    try {
-      const [convo] = await tx
-        .select({
-          summary: conversations.summary,
-          lastSummarizedAt: conversations.lastSummarizedAt,
-          tonePreset: conversations.tonePreset,
-          customPrompt: conversations.customPrompt,
-          pageCustomPrompt: connectedPages.customPrompt,
-          pagePriceGuide: connectedPages.priceGuide,
-          customerName: conversations.customerName,
-          priceGuideDataAsOf: connectedPages.priceGuideDataAsOf,
-          priceGuideDataAsOfSource: connectedPages.priceGuideDataAsOfSource,
-        })
-        .from(conversations)
-        .leftJoin(connectedPages, eq(conversations.pageId, connectedPages.id))
-        .where(eq(conversations.id, conversationId))
-
-      convoSettings = convo ?? null
-    } catch (err) {
+    const logFetchFailed = (err: unknown) =>
       console.error({
         event: 'draft_settings_fetch_failed',
         tenantId,
         conversationId,
         error: String(err),
       })
+
+    try {
+      convoSettings = await tx.transaction(async (sp) => {
+        const [convo] = await sp
+          .select({
+            summary: conversations.summary,
+            lastSummarizedAt: conversations.lastSummarizedAt,
+            tonePreset: conversations.tonePreset,
+            customPrompt: conversations.customPrompt,
+            pageCustomPrompt: connectedPages.customPrompt,
+            pagePriceGuide: connectedPages.priceGuide,
+            customerName: conversations.customerName,
+          })
+          .from(conversations)
+          .leftJoin(connectedPages, eq(conversations.pageId, connectedPages.id))
+          .where(eq(conversations.id, conversationId))
+        return convo ?? null
+      })
+    } catch (err) {
+      logFetchFailed(err)
       // Fail-open: continue with all null settings
+    }
+
+    // 相場の基準日は 0006 で増えた列。未適用でも他の設定が落ちないように別に読む。
+    try {
+      await tx.transaction(async (sp) => {
+        const [page] = await sp
+          .select({
+            dataAsOf: connectedPages.priceGuideDataAsOf,
+            source: connectedPages.priceGuideDataAsOfSource,
+          })
+          .from(conversations)
+          .innerJoin(connectedPages, eq(conversations.pageId, connectedPages.id))
+          .where(eq(conversations.id, conversationId))
+        priceGuideDataAsOf = page?.dataAsOf ?? null
+        priceGuideDataAsOfSource = page?.source ?? null
+      })
+    } catch (err) {
+      logFetchFailed(err)
     }
 
     pagePrompt = convoSettings?.pageCustomPrompt ?? null
@@ -324,8 +344,6 @@ async function generateDraft(input: {
     customerPrompt = convoSettings?.customPrompt ?? null
     summary = convoSettings?.summary ?? null
     customerName = convoSettings?.customerName ?? null
-    priceGuideDataAsOf = convoSettings?.priceGuideDataAsOf ?? null
-    priceGuideDataAsOfSource = convoSettings?.priceGuideDataAsOfSource ?? null
 
     // Unanswered batch boundary = last outbound message timestamp.
     // 008 (#75): must be a typed-column select — a raw sql`max(...)` fragment is
@@ -489,37 +507,15 @@ async function generateDraft(input: {
 
   const latencyMs = Date.now() - startMs
 
-  // #116: 下書きが ready になる前に計測行を書く (画面が版の ID を取りこぼさないため)。
-  // 失敗しても下書き生成は続ける。
-  if (update.status === 'ready' && 'body' in update) {
-    await recordDraftMetric({
-      tenantId,
-      conversationId,
-      isRegenerate,
-      instruction,
-      customerName,
-      draftBody: update.body,
-      model: update.model,
-      promptTokens: update.promptTokens,
-      completionTokens: update.completionTokens,
-      latencyMs,
-      pagePrompt,
-      priceGuide,
-      priceGuideDataAsOf,
-      priceGuideDataAsOfSource,
-      tonePreset,
-      customerPrompt,
-      summaryUsed: !!summary,
-      unansweredMessageIds: unanswered.map((u) => u.id),
-      historyMessageIds: historyIds,
-    })
-  }
-
   // 5. Write result to the conversation's active draft. Target both 'pending' and
   // 'ready' so a regeneration (a later coalesced job) is not lost when an earlier
   // job already flipped the row to 'ready' during this job's generation window.
   // 005: regen failure path writes status='ready' + error column WITHOUT touching
   // body/model/tokens so the previous draft remains visible.
+  //
+  // #116 / #123: 本文と計測行は同じトランザクションで確定する (画面が版の ID を
+  // 取りこぼさない)。下書き行を先に更新してロックを取るので、並行ジョブがあっても
+  // 「最後に書いた本文」と「最新の版」は一致する。
   await withTenant(tenantId, async (tx) => {
     await tx
       .update(aiDrafts)
@@ -530,6 +526,31 @@ async function generateDraft(input: {
           inArray(aiDrafts.status, ['pending', 'ready']),
         ),
       )
+
+    if (update.status === 'ready' && 'body' in update) {
+      // 失敗しても下書き生成は続ける (recordDraftMetric は例外を外へ出さない)。
+      await recordDraftMetric(tx, {
+        tenantId,
+        conversationId,
+        isRegenerate,
+        instruction,
+        customerName,
+        draftBody: update.body,
+        model: update.model,
+        promptTokens: update.promptTokens,
+        completionTokens: update.completionTokens,
+        latencyMs,
+        pagePrompt,
+        priceGuide,
+        priceGuideDataAsOf,
+        priceGuideDataAsOfSource,
+        tonePreset,
+        customerPrompt,
+        summaryUsed: !!summary,
+        unansweredMessageIds: unanswered.map((u) => u.id),
+        historyMessageIds: historyIds,
+      })
+    }
   })
 
   // 005: dedicated log for the regen failure (status stays ready, but the user
