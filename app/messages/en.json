@@ -145,5 +145,8 @@
   "send_failed_notice": "Your reply to {name} was not sent. Open the conversation to check.",
   "send_failed_open": "Open",
   "common_close": "Close",
-  "reply_send_seconds_left": "{seconds}s left"
+  "reply_send_seconds_left": "{seconds}s left",
+  "send_partial_notice": "Your reply to {name}: the text was sent, but the image was not.",
+  "reply_send_undo_hint": "You can undo within 5 seconds",
+  "reply_draft_arrived_while_sending": "A new draft arrived while sending. Your text was not changed."
 }

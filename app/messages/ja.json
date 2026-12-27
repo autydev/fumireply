@@ -145,5 +145,8 @@
   "send_failed_notice": "{name} さんへの返信を送信できませんでした。会話を開いて確認してください。",
   "send_failed_open": "会話を開く",
   "common_close": "閉じる",
-  "reply_send_seconds_left": "あと {seconds} 秒"
+  "reply_send_seconds_left": "あと {seconds} 秒",
+  "send_partial_notice": "{name} さんへの返信は、テキストは送信済みですが、画像を送信できませんでした。",
+  "reply_send_undo_hint": "5 秒以内は取り消せます",
+  "reply_draft_arrived_while_sending": "送信の操作中に新しい下書きが届きました。入力欄の内容は変えていません。"
 }

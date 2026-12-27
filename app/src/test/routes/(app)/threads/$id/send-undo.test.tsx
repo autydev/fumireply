@@ -7,6 +7,9 @@ import { renderRoute } from '~/test/file-route-utils'
 import type { ConversationDetail } from '~/routes/(app)/threads/$id/-lib/get-conversation.fn'
 
 vi.mock('~/routes/(app)/threads/$id/-lib/save-draft-body.fn', () => ({ saveDraftBodyFn: vi.fn() }))
+vi.mock('~/routes/(app)/threads/$id/-lib/create-upload-url.fn', () => ({
+  createUploadUrlFn: vi.fn(),
+}))
 vi.mock('~/routes/(app)/threads/$id/-lib/send-reply.fn', () => ({ sendReplyFn: vi.fn() }))
 vi.mock('~/routes/(app)/threads/$id/-lib/dismiss-draft.fn', () => ({ dismissDraftFn: vi.fn() }))
 vi.mock('~/routes/(app)/threads/$id/-lib/regenerate-draft.fn', () => ({
@@ -21,6 +24,9 @@ vi.mock('~/routes/(app)/threads/$id/-lib/draft-metric.fn', () => ({
 }))
 
 import { sendReplyFn } from '~/routes/(app)/threads/$id/-lib/send-reply.fn'
+import { createUploadUrlFn } from '~/routes/(app)/threads/$id/-lib/create-upload-url.fn'
+import { getDraftStatusFn } from '~/routes/(app)/threads/$id/-lib/get-draft-status.fn'
+import { resetOutbox } from '~/routes/(app)/-components/outbox'
 
 const CONV_ID = '00000000-0000-0000-0000-000000000001'
 const conversation: ConversationDetail['conversation'] = {
@@ -43,14 +49,16 @@ async function flush(ms = 0) {
   })
 }
 
-// leave() は、別の会話や画面に移って ReplyForm が消える操作
-async function renderForm() {
+type Draft = ConversationDetail['latest_draft']
+
+// leave() は別の会話や画面に移って ReplyForm が消える操作、back() は戻る操作
+async function renderForm({ draft = null as Draft, media = false } = {}) {
   const { ReplyForm } = await import('~/routes/(app)/threads/$id/-components/ReplyForm')
   const { SendFailureNotice } = await import('~/routes/(app)/-components/SendFailureNotice')
-  const screenControl = { leave: () => {} }
+  const screenControl = { show: (_shown: boolean) => {} }
   function Harness() {
     const [shown, setShown] = useState(true)
-    screenControl.leave = () => setShown(false)
+    screenControl.show = setShown
     return (
       <>
         <SendFailureNotice />
@@ -58,9 +66,9 @@ async function renderForm() {
           <ReplyForm
             conversationId={CONV_ID}
             conversation={conversation}
-            latestDraft={null}
+            latestDraft={draft}
             latestInboundMessageId="msg-1"
-            mediaUploadEnabled={false}
+            mediaUploadEnabled={media}
           />
         )}
       </>
@@ -68,7 +76,33 @@ async function renderForm() {
   }
   renderRoute({ path: '/threads/$id', component: Harness, initialEntries: [`/threads/${CONV_ID}`] })
   await flush(50)
-  return { leave: () => act(async () => screenControl.leave()) }
+  return {
+    leave: () => act(async () => screenControl.show(false)),
+    back: () => act(async () => screenControl.show(true)),
+  }
+}
+
+// 返事を後から返す sendReplyFn
+function holdSend() {
+  let finish: (result: unknown) => void = () => {}
+  vi.mocked(sendReplyFn).mockImplementation(
+    () => new Promise((resolve) => (finish = resolve)) as never,
+  )
+  return (result: unknown) => act(async () => finish(result))
+}
+
+async function attachImage() {
+  vi.mocked(createUploadUrlFn).mockResolvedValue({
+    ok: true,
+    uploadUrl: 'https://s3.test/put',
+    s3Key: 'key-1',
+  } as never)
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
+  URL.createObjectURL = vi.fn(() => 'blob:preview')
+  URL.revokeObjectURL = vi.fn()
+  const input = document.querySelector<HTMLInputElement>('input[type=file]')!
+  const file = new File(['x'], 'a.png', { type: 'image/png' })
+  await act(async () => fireEvent.change(input, { target: { files: [file] } }))
 }
 
 const textbox = () => screen.getByRole('textbox', { name: '返信本文' })
@@ -90,12 +124,14 @@ function closingTabIsBlocked() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetOutbox()
   vi.useFakeTimers()
   vi.mocked(sendReplyFn).mockResolvedValue({ ok: true } as never)
 })
 afterEach(() => {
   setVisibility('visible')
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('返信の送信の取り消し猶予', () => {
@@ -199,5 +235,121 @@ describe('返信の送信の取り消し猶予', () => {
     expect(screen.getAllByRole('alert')).toHaveLength(1)
     expect(textbox()).toHaveValue('hello')
     expect(screen.queryByText(/さんへの返信を送信できませんでした/)).not.toBeInTheDocument()
+  })
+  it('送信が終わる前に戻ったら操作できず、終わったら消える (二重送信しない)', async () => {
+    const finish = holdSend()
+    const { leave, back } = await renderForm({
+      draft: { body: 'AI draft', status: 'ready', error: null },
+    })
+    fireEvent.click(sendButton())
+    await leave()
+
+    await back()
+    expect(textbox()).toHaveValue('AI draft')
+    expect(textbox()).toBeDisabled()
+    expect(screen.getByRole('button', { name: '送信中…' })).toBeDisabled()
+    expect(closingTabIsBlocked()).toBe(true)
+
+    await finish({ ok: true })
+    expect(textbox()).toHaveValue('')
+    expect(textbox()).toBeEnabled()
+    expect(sent()).toEqual(['AI draft'])
+    expect(closingTabIsBlocked()).toBe(false)
+  })
+
+  it('離れている間に送信が終わって戻っても、古い下書きは残らない', async () => {
+    const { leave, back } = await renderForm({
+      draft: { body: 'AI draft', status: 'ready', error: null },
+    })
+    type('edited')
+    fireEvent.click(sendButton())
+    await leave()
+    await flush()
+
+    await back()
+    await flush()
+
+    expect(textbox()).toHaveValue('')
+  })
+
+  it('離れた後に失敗した本文は、戻ると入力欄に復元する', async () => {
+    vi.mocked(sendReplyFn).mockResolvedValue({ ok: false, error: 'meta_error' } as never)
+    const { leave, back } = await renderForm()
+    type('手で書いた返信')
+    fireEvent.click(sendButton())
+    await leave()
+    await flush()
+    expect(screen.getByRole('alert')).toHaveTextContent('返信を送信できませんでした')
+
+    await back()
+
+    expect(textbox()).toHaveValue('手で書いた返信')
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(screen.queryByText(/さんへの返信/)).not.toBeInTheDocument()
+  })
+
+  it('画像だけ失敗したら、そう伝え、テキストは戻さず画像を戻す', async () => {
+    vi.mocked(sendReplyFn).mockResolvedValue({
+      ok: false,
+      error: 'meta_error',
+      parts: [
+        { kind: 'text', ok: true },
+        { kind: 'image', ok: false },
+      ],
+    } as never)
+    const { leave, back } = await renderForm({ media: true })
+    type('hello')
+    await attachImage()
+    fireEvent.click(sendButton())
+    await leave()
+    await flush()
+    expect(screen.getByRole('alert')).toHaveTextContent('テキストは送信済み')
+
+    await back()
+
+    expect(textbox()).toHaveValue('')
+    expect(screen.getByRole('alert')).toHaveTextContent('画像の送信に失敗しました')
+    fireEvent.click(sendButton())
+    await flush(6_000)
+    expect(vi.mocked(sendReplyFn).mock.calls[1][0].data).toMatchObject({
+      body: '',
+      attachment: { s3Key: 'key-1' },
+    })
+  })
+
+  it('猶予中に新しい下書きが届いても、送る内容を置き換えない', async () => {
+    vi.mocked(getDraftStatusFn).mockResolvedValue({ status: 'ready', body: 'newer draft' } as never)
+    await renderForm({ draft: { body: '', status: 'pending', error: null } })
+    type('my reply')
+    await flush(1_000)
+    fireEvent.click(sendButton())
+    await flush(3_000)
+
+    expect(textbox()).toHaveValue('my reply')
+    fireEvent.click(undoButton()!)
+    await flush()
+    expect(textbox()).toHaveValue('my reply')
+    expect(screen.getByRole('alert')).toHaveTextContent('新しい下書きが届きました')
+  })
+
+  it('猶予が終わって送れたら、入力欄にフォーカスを戻す', async () => {
+    await renderForm()
+    type('hello')
+    fireEvent.keyDown(textbox(), { key: 'Enter', ctrlKey: true })
+    await flush(6_000)
+
+    expect(textbox()).toHaveFocus()
+  })
+
+  it('取り消した後は、もう一度送れる', async () => {
+    await renderForm()
+    type('hello')
+    fireEvent.click(sendButton())
+    fireEvent.click(undoButton()!)
+    type('hello again')
+    fireEvent.click(sendButton())
+    await flush(6_000)
+
+    expect(sent()).toEqual(['hello again'])
   })
 })

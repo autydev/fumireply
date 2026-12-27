@@ -1,0 +1,129 @@
+import { useEffect, useSyncExternalStore } from 'react'
+import type { ALLOWED_IMAGE_TYPES } from '~/lib/media-constants'
+
+// #86: 送信中と、送信結果をまだ受け取っていない返信。返信欄は会話を移ると消えるので、
+// 画面の外に置く。戻ってきた返信欄は、送信中なら操作を止め、結果を受け取って反映する。
+export type OutgoingReply = {
+  conversationId: string
+  customerName: string
+  body: string
+  // 押した時点の下書きの本文 (読み込み直す前の古い下書きを見分ける)
+  draftBody: string
+  attachment: {
+    file: File
+    contentType: (typeof ALLOWED_IMAGE_TYPES)[number]
+    s3Key: string
+  } | null
+}
+
+export type SendOutcome =
+  | { status: 'sent' }
+  // partial: テキストは送れて、画像が送れなかった
+  | { status: 'failed' | 'partial'; message: string }
+
+export type OutboxEntry = OutgoingReply & { noticeDismissed?: boolean } & (
+    | { status: 'sending' }
+    | SendOutcome
+  )
+
+type State = {
+  entries: Record<string, OutboxEntry>
+  // 返信欄を表示中の会話
+  watchers: Record<string, number>
+}
+
+const EMPTY: State = { entries: {}, watchers: {} }
+let state = EMPTY
+const listeners = new Set<() => void>()
+
+// 送信の完了前にタブを閉じると、中断されることがある
+function warnBeforeUnload(e: BeforeUnloadEvent) {
+  e.preventDefault()
+  e.returnValue = ''
+}
+
+function update(next: State) {
+  state = next
+  const sending = Object.values(state.entries).some((entry) => entry.status === 'sending')
+  if (sending) window.addEventListener('beforeunload', warnBeforeUnload)
+  else window.removeEventListener('beforeunload', warnBeforeUnload)
+  for (const listener of listeners) listener()
+}
+
+function setEntry(conversationId: string, entry: OutboxEntry | undefined) {
+  const entries = { ...state.entries }
+  if (entry) entries[conversationId] = entry
+  else delete entries[conversationId]
+  update({ ...state, entries })
+}
+
+export function getEntry(conversationId: string): OutboxEntry | undefined {
+  return state.entries[conversationId]
+}
+
+export function beginSend(reply: OutgoingReply) {
+  setEntry(reply.conversationId, { ...reply, status: 'sending' })
+}
+
+export function finishSend(conversationId: string, outcome: SendOutcome) {
+  const entry = getEntry(conversationId)
+  if (entry) setEntry(conversationId, { ...entry, ...outcome })
+}
+
+// 送信が終わっていれば、結果を取り出して消す
+export function takeOutcome(conversationId: string) {
+  const entry = getEntry(conversationId)
+  if (!entry || entry.status === 'sending') return undefined
+  setEntry(conversationId, undefined)
+  return entry
+}
+
+export function dismissNotice(conversationId: string) {
+  const entry = getEntry(conversationId)
+  if (entry) setEntry(conversationId, { ...entry, noticeDismissed: true })
+}
+
+export function resetOutbox() {
+  update(EMPTY)
+}
+
+function watch(conversationId: string, delta: number) {
+  const count = (state.watchers[conversationId] ?? 0) + delta
+  update({ ...state, watchers: { ...state.watchers, [conversationId]: count } })
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+function useOutbox() {
+  return useSyncExternalStore(
+    subscribe,
+    () => state,
+    () => EMPTY,
+  )
+}
+
+// 返信欄が、自分の会話の送信状況を見る
+export function useOutboxEntry(conversationId: string) {
+  useEffect(() => {
+    watch(conversationId, 1)
+    return () => watch(conversationId, -1)
+  }, [conversationId])
+  return useOutbox().entries[conversationId]
+}
+
+// 返信欄を表示していない会話の、送信の失敗
+export function useUnwatchedFailures() {
+  const { entries, watchers } = useOutbox()
+  return Object.values(entries).flatMap((entry) =>
+    (entry.status === 'failed' || entry.status === 'partial') &&
+    !entry.noticeDismissed &&
+    !watchers[entry.conversationId]
+      ? [entry]
+      : [],
+  )
+}

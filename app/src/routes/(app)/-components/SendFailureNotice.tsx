@@ -1,10 +1,10 @@
 import { Link } from '@tanstack/react-router'
-import { dismissSendFailure, useSendFailures } from './send-failures'
+import { dismissNotice, useUnwatchedFailures } from './outbox'
 import { XIcon } from '~/components/ui/icons'
 import { m } from '~/paraglide/messages'
 
 export function SendFailureNotice() {
-  const failures = useSendFailures()
+  const failures = useUnwatchedFailures()
 
   return failures.map((failure) => (
     <div
@@ -21,11 +21,14 @@ export function SendFailureNotice() {
         borderBottom: '1px solid var(--color-line)',
       }}
     >
-      <span style={{ flex: 1 }}>{m.send_failed_notice({ name: failure.customerName })}</span>
+      <span style={{ flex: 1 }}>
+        {failure.status === 'partial'
+          ? m.send_partial_notice({ name: failure.customerName })
+          : m.send_failed_notice({ name: failure.customerName })}
+      </span>
       <Link
         to="/threads/$id"
         params={{ id: failure.conversationId }}
-        onClick={() => dismissSendFailure(failure.conversationId)}
         style={{ fontWeight: 600, textDecoration: 'underline' }}
       >
         {m.send_failed_open()}
@@ -33,7 +36,7 @@ export function SendFailureNotice() {
       <button
         type="button"
         aria-label={m.common_close()}
-        onClick={() => dismissSendFailure(failure.conversationId)}
+        onClick={() => dismissNotice(failure.conversationId)}
         style={{ display: 'flex', padding: 4, cursor: 'pointer' }}
       >
         <XIcon size={12} />
