@@ -47,6 +47,10 @@ describe('severity', () => {
   it.each([
     ['A is $10, B is $20', 'A is $20, B is $10', 3],
     ['1000円です', '¥1000です', 1],
+    ['¥1000円です', '1000円です', 1],
+    ['JPY 1000円です', '¥1000です', 1],
+    // USD などの前後は区別する (definition.md §1)
+    ['It is USD 1000', 'It is 1000 USD', 3],
     ['¥1,000です', 'JPY 1000です', 1],
     ['It is 10 dollars', 'It is 10.0 dollars', 1],
     ['It is 100 dollars', 'It is 10 dollars', 3],

@@ -169,20 +169,13 @@ function buildReadTx({
           })),
         }
       } else if (n === 3) {
-        // page price_guide data_as_of: from().innerJoin().where()
-        return {
-          from: vi.fn(() => ({
-            innerJoin: vi.fn(() => ({ where: vi.fn(() => Promise.resolve([])) })),
-          })),
-        }
-      } else if (n === 4) {
         // last outbound ts (008): from().where().orderBy().limit()
         return {
           from: vi.fn(() => ({
             where: vi.fn(() => ({ orderBy: boundaryOrderBy })),
           })),
         }
-      } else if (n === 5) {
+      } else if (n === 4) {
         // unanswered batch: from().where().orderBy().limit()
         return {
           from: vi.fn(() => ({
@@ -214,7 +207,9 @@ function buildReadTx({
 
 // Build write transaction mock (update ai_drafts — generate result or dismiss)
 function buildWriteTx() {
-  const updateWhere = vi.fn().mockResolvedValue({ rowCount: 1 })
+  // 生成結果の更新は .returning() で更新できた下書きを受け取る
+  const returning = vi.fn().mockResolvedValue([{ id: 'draft-1' }])
+  const updateWhere = vi.fn(() => ({ returning }))
   const mockTx = {
     update: vi.fn(() => ({
       set: vi.fn(() => ({
@@ -222,7 +217,7 @@ function buildWriteTx() {
       })),
     })),
   }
-  return { mockTx, updateWhere }
+  return { mockTx, updateWhere, returning }
 }
 
 beforeEach(() => {
@@ -724,15 +719,11 @@ describe('handler — 0006 マイグレーション未適用と版の対応 (#12
         },
       ],
     })
-    // 2 本目の savepoint (相場の基準日) だけを失敗させる
+    // 1 回目 (新しい列を含む読み取り) だけを失敗させる
     let savepoints = 0
     readTx.transaction.mockImplementation(async (fn: (sp: unknown) => unknown) => {
       savepoints++
-      if (savepoints === 2) {
-        // 本物の実装と同じ順番で select を 1 本消費させる
-        readTx.select()
-        throw new Error('column "price_guide_data_as_of" does not exist')
-      }
+      if (savepoints === 1) throw new Error('column "price_guide_data_as_of" does not exist')
       return fn(readTx)
     })
     const { mockTx: writeTx } = buildWriteTx()
@@ -767,5 +758,19 @@ describe('handler — 0006 マイグレーション未適用と版の対応 (#12
     )
     expect(mockRecordDraftMetric.mock.calls[0][0]).toBe(writeTx)
     expect(mockWithTenant).toHaveBeenCalledTimes(2)
+  })
+  // #127
+  it('does not record a metric when no draft row was updated', async () => {
+    const readTx = buildReadTx()
+    const { mockTx: writeTx, returning } = buildWriteTx()
+    returning.mockResolvedValue([])
+    mockWithTenant
+      .mockImplementationOnce(async (_id: string, fn: (tx: unknown) => unknown) => fn(readTx))
+      .mockImplementationOnce(async (_id: string, fn: (tx: unknown) => unknown) => fn(writeTx))
+    mockAnthropicCreate.mockResolvedValue(makeAnthropicResponse())
+
+    await handler(makeSqsEvent(draftJob()), {} as never, () => {})
+
+    expect(mockRecordDraftMetric).not.toHaveBeenCalled()
   })
 })

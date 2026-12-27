@@ -1,18 +1,8 @@
-import { and, eq, isNull, or } from 'drizzle-orm'
-import { conversations, draftMetrics } from '~/server/db/schema'
-import { withTenant, type TenantTx } from '~/server/db/with-tenant'
+import { and, eq, inArray, isNull, or } from 'drizzle-orm'
+import { aiDrafts, conversations, draftMetrics } from '~/server/db/schema'
+import { withTenant } from '~/server/db/with-tenant'
 import { maskText, severity } from '../../../../shared/metrics'
 import { safely } from './draft-metric-lookup'
-
-// #123: 送信か破棄が確定したら古い版はもう送れないので、比較用ハッシュを消す。置き換えの
-// 時点では消さない (入力欄に残った古い版が送られた場合に判定できなくなる)。
-const clearSupersededHashes = (tx: TenantTx, conversationId: string) =>
-  tx
-    .update(draftMetrics)
-    .set({ fpNorm: null, fpLoose: null, fpFacts: null })
-    .where(
-      and(eq(draftMetrics.conversationId, conversationId), eq(draftMetrics.outcome, 'superseded')),
-    )
 
 // #116: 返信画面側の計測。どの関数も例外を外へ出さない (返信送信を止めないため)。
 
@@ -61,7 +51,6 @@ export function markDiscarded(tenantId: string, conversationId: string, id: stri
             or(isNull(draftMetrics.outcome), eq(draftMetrics.outcome, 'superseded')),
           ),
         )
-      await clearSupersededHashes(tx, conversationId)
     }),
   )
 }
@@ -112,7 +101,33 @@ export function markSent(input: {
           fpFacts: null,
         })
         .where(open)
-      await clearSupersededHashes(tx, conversationId)
+    }),
+  )
+}
+
+// #123 / #129: 送信か破棄が確定したら、もう送れない版の比較用ハッシュを消す。対象は
+// superseded の行と、破棄済み (dismissed) の下書きに残る未確定の行 (画面に出なかった版)。
+// 版の ID がない送信・破棄でも呼ぶ。markSent より後に呼ぶこと (判定にハッシュを使うため)。
+// dismissed の下書きは復活せず、確定後の生成は別の下書き行になるので、巻き込まない。
+export function clearDeadHashes(tenantId: string, conversationId: string) {
+  return safely('draft_metric_hash_cleanup_failed', undefined, () =>
+    withTenant(tenantId, async (tx) => {
+      const dismissed = tx
+        .select({ id: aiDrafts.id })
+        .from(aiDrafts)
+        .where(and(eq(aiDrafts.conversationId, conversationId), eq(aiDrafts.status, 'dismissed')))
+      await tx
+        .update(draftMetrics)
+        .set({ fpNorm: null, fpLoose: null, fpFacts: null })
+        .where(
+          and(
+            eq(draftMetrics.conversationId, conversationId),
+            or(
+              eq(draftMetrics.outcome, 'superseded'),
+              and(isNull(draftMetrics.outcome), inArray(draftMetrics.draftId, dismissed)),
+            ),
+          ),
+        )
     }),
   )
 }

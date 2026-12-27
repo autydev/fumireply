@@ -182,6 +182,7 @@ export async function runMetricsPurge(
 }
 
 export const handler = async (): Promise<void> => {
-  await runKeepalive()
-  await runMetricsPurge()
+  // #129: どちらかの失敗や遅れで、もう一方が実行されないことがないようにする。
+  const [ping] = await Promise.allSettled([runKeepalive(), runMetricsPurge()])
+  if (ping.status === 'rejected') throw ping.reason
 }
