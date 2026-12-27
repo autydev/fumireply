@@ -11,16 +11,25 @@ export async function handleUpdatePagePriceGuide(
   tenantId: string,
   pageId: string,
   priceGuide: string,
+  dataAsOf?: string | null,
 ): Promise<UpdatePagePriceGuideResult> {
   const normalized = priceGuide.trim() === '' ? null : priceGuide
   const length = normalized?.length ?? 0
   const isNull = normalized === null
+  // 日本時間の今日 (YYYY-MM-DD)
+  const today = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const asOf = isNull
+    ? { priceGuideDataAsOf: null, priceGuideDataAsOfSource: null }
+    : {
+        priceGuideDataAsOf: dataAsOf || today,
+        priceGuideDataAsOfSource: dataAsOf ? 'operator' : 'updated_at',
+      }
 
   try {
     const result = await withTenant(tenantId, async (tx) => {
       return tx
         .update(connectedPages)
-        .set({ priceGuide: normalized })
+        .set({ priceGuide: normalized, ...asOf })
         .where(eq(connectedPages.id, pageId))
         .returning({ id: connectedPages.id })
     })

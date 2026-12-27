@@ -101,6 +101,8 @@
   "settings_page_price_guide_label": "取り扱い商品の相場",
   "settings_page_price_guide_placeholder": "例: リザードン VMAX ¥3,000〜4,000 / ピカチュウ プロモ ¥500。買取は相場の 6〜7 割。",
   "settings_page_price_guide_help": "価格・見積もりの問い合わせを受けたとき、AI がこの相場を参照して下書きを作成します。",
+  "settings_price_guide_as_of_label": "相場の基準日",
+  "settings_price_guide_as_of_help": "この相場がいつ時点のものか。空欄の場合は保存した日になります。",
   "settings_chars_remaining": "残り {remaining} 文字",
   "cp_section_persona": "AI 要約",
   "cp_persona_disclaimer": "これは過去の会話をもとに AI が生成した要約です。",

@@ -3,9 +3,11 @@ import {
   boolean,
   check,
   customType,
+  date,
   index,
   integer,
   pgTable,
+  smallint,
   text,
   timestamp,
   unique,
@@ -51,6 +53,8 @@ export const connectedPages = pgTable(
     // Free-text market-rate / price guide for the shop's products. Injected into
     // the AI draft system prompt so pricing questions can be answered from it.
     priceGuide: text('price_guide'),
+    priceGuideDataAsOf: date('price_guide_data_as_of'),
+    priceGuideDataAsOfSource: text('price_guide_data_as_of_source'),
   },
   (t) => [
     index('connected_pages_tenant_id_idx').on(t.tenantId),
@@ -163,6 +167,65 @@ export const aiDrafts = pgTable(
     uniqueIndex('ai_drafts_active_per_conversation')
       .on(t.conversationId)
       .where(sql`status IN ('pending', 'ready')`),
+  ],
+)
+
+// P0 計測 (#116)。定義: specs/011-p0-metrics/definition.md
+// 本文はマスキング後のみ。fp* は重大度判定用のハッシュで、判定後に NULL にする。
+export const draftMetrics = pgTable(
+  'draft_metrics',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'restrict' }),
+    conversationId: uuid('conversation_id')
+      .notNull()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    draftId: uuid('draft_id').references(() => aiDrafts.id, { onDelete: 'set null' }),
+    triggerType: text('trigger_type').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    model: text('model'),
+    promptVersion: text('prompt_version').notNull(),
+    priceGuideDataAsOf: date('price_guide_data_as_of'),
+    priceGuideDataAsOfSource: text('price_guide_data_as_of_source'),
+    priceGuideHash: text('price_guide_hash'),
+    settingsHash: text('settings_hash'),
+    maskingVersion: text('masking_version').notNull(),
+    classifierVersion: text('classifier_version'),
+    category: text('category'),
+    unansweredMessageIds: uuid('unanswered_message_ids').array().notNull().default(sql`'{}'`),
+    historyMessageIds: uuid('history_message_ids').array().notNull().default(sql`'{}'`),
+    summaryUsed: boolean('summary_used').notNull().default(false),
+    promptTokens: integer('prompt_tokens'),
+    completionTokens: integer('completion_tokens'),
+    latencyMs: integer('latency_ms'),
+    instructionMasked: text('instruction_masked'),
+    draftMasked: text('draft_masked'),
+    fpNorm: text('fp_norm'),
+    fpLoose: text('fp_loose'),
+    fpFacts: text('fp_facts'),
+    presentedAt: timestamp('presented_at', { withTimezone: true }),
+    outcome: text('outcome'),
+    outcomeAt: timestamp('outcome_at', { withTimezone: true }),
+    sentMessageId: uuid('sent_message_id').references(() => messages.id, { onDelete: 'set null' }),
+    sentMasked: text('sent_masked'),
+    severityAuto: smallint('severity_auto'),
+    severityManual: smallint('severity_manual'),
+    rating: smallint('rating'),
+  },
+  (t) => [
+    index('draft_metrics_tenant_created_idx').on(t.tenantId, t.createdAt),
+    index('draft_metrics_conversation_idx').on(t.conversationId),
+    check('draft_metrics_trigger_type', sql`${t.triggerType} IN ('auto', 'regenerate')`),
+    check(
+      'draft_metrics_category',
+      sql`${t.category} IN ('price', 'purchase', 'product', 'shipping', 'stock', 'other')`,
+    ),
+    check('draft_metrics_outcome', sql`${t.outcome} IN ('sent', 'discarded', 'superseded')`),
+    check('draft_metrics_severity_auto', sql`${t.severityAuto} BETWEEN 0 AND 3`),
+    check('draft_metrics_severity_manual', sql`${t.severityManual} BETWEEN 0 AND 3`),
+    check('draft_metrics_rating', sql`${t.rating} IN (-1, 1)`),
   ],
 )
 

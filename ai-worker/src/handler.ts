@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { dbAdmin } from './db/client'
 import { withTenant } from './db/with-tenant'
 import { aiDrafts, connectedPages, conversations, messages } from './db/schema'
+import { recordDraftMetric } from './metrics'
 import { getSsmParameter } from './services/ssm'
 import {
   BASE_SYSTEM_PROMPT,
@@ -230,7 +231,11 @@ async function generateDraft(input: {
   // not narrowed away by control-flow analysis.
   let outcome: Outcome = 'no_unanswered' as Outcome
   let history: HistoryItem[] = []
-  let unanswered: Array<{ body: string }> = []
+  let unanswered: Array<{ id: string; body: string }> = []
+  let historyIds: string[] = []
+  let customerName: string | null = null
+  let priceGuideDataAsOf: string | null = null
+  let priceGuideDataAsOfSource: string | null = null
   let pagePrompt: string | null = null
   let priceGuide: string | null = null
   let tonePreset: string | null = null
@@ -280,6 +285,9 @@ async function generateDraft(input: {
       customPrompt: string | null
       pageCustomPrompt: string | null
       pagePriceGuide: string | null
+      customerName: string | null
+      priceGuideDataAsOf: string | null
+      priceGuideDataAsOfSource: string | null
     } | null = null
 
     try {
@@ -291,6 +299,9 @@ async function generateDraft(input: {
           customPrompt: conversations.customPrompt,
           pageCustomPrompt: connectedPages.customPrompt,
           pagePriceGuide: connectedPages.priceGuide,
+          customerName: conversations.customerName,
+          priceGuideDataAsOf: connectedPages.priceGuideDataAsOf,
+          priceGuideDataAsOfSource: connectedPages.priceGuideDataAsOfSource,
         })
         .from(conversations)
         .leftJoin(connectedPages, eq(conversations.pageId, connectedPages.id))
@@ -312,6 +323,9 @@ async function generateDraft(input: {
     tonePreset = convoSettings?.tonePreset ?? null
     customerPrompt = convoSettings?.customPrompt ?? null
     summary = convoSettings?.summary ?? null
+    customerName = convoSettings?.customerName ?? null
+    priceGuideDataAsOf = convoSettings?.priceGuideDataAsOf ?? null
+    priceGuideDataAsOfSource = convoSettings?.priceGuideDataAsOfSource ?? null
 
     // Unanswered batch boundary = last outbound message timestamp.
     // 008 (#75): must be a typed-column select — a raw sql`max(...)` fragment is
@@ -328,7 +342,7 @@ async function generateDraft(input: {
     const lastOutboundTs = lastOut?.ts ?? new Date(0)
 
     const unansweredRows = await tx
-      .select({ body: messages.body })
+      .select({ id: messages.id, body: messages.body })
       .from(messages)
       .where(
         and(
@@ -353,6 +367,7 @@ async function generateDraft(input: {
     const cursor = convoSettings?.lastSummarizedAt ?? new Date(0)
     const historyDesc = await tx
       .select({
+        id: messages.id,
         direction: messages.direction,
         body: messages.body,
         messageType: messages.messageType,
@@ -369,6 +384,7 @@ async function generateDraft(input: {
       .limit(RECENT_MESSAGES_CAP)
 
     history = historyDesc.reverse()
+    historyIds = historyDesc.map((h) => h.id)
     outcome = 'generate'
   })
 
@@ -472,6 +488,32 @@ async function generateDraft(input: {
   }
 
   const latencyMs = Date.now() - startMs
+
+  // #116: 下書きが ready になる前に計測行を書く (画面が版の ID を取りこぼさないため)。
+  // 失敗しても下書き生成は続ける。
+  if (update.status === 'ready' && 'body' in update) {
+    await recordDraftMetric({
+      tenantId,
+      conversationId,
+      isRegenerate,
+      instruction,
+      customerName,
+      draftBody: update.body,
+      model: update.model,
+      promptTokens: update.promptTokens,
+      completionTokens: update.completionTokens,
+      latencyMs,
+      pagePrompt,
+      priceGuide,
+      priceGuideDataAsOf,
+      priceGuideDataAsOfSource,
+      tonePreset,
+      customerPrompt,
+      summaryUsed: !!summary,
+      unansweredMessageIds: unanswered.map((u) => u.id),
+      historyMessageIds: historyIds,
+    })
+  }
 
   // 5. Write result to the conversation's active draft. Target both 'pending' and
   // 'ready' so a regeneration (a later coalesced job) is not lost when an earlier

@@ -11,6 +11,7 @@ interface PageCustomPromptEditorProps {
   pageName: string
   customPrompt: string | null
   priceGuide: string | null
+  priceGuideDataAsOf?: string | null
 }
 
 // A single debounced auto-saving textarea field. Each field owns its own save
@@ -105,7 +106,24 @@ export function PageCustomPromptEditor({
   pageName,
   customPrompt,
   priceGuide,
+  priceGuideDataAsOf,
 }: PageCustomPromptEditorProps) {
+  // #116: 相場の基準日。相場の本文を変えたら空に戻す (古い日付を引き継がない)。
+  const [dataAsOf, setDataAsOf] = useState(priceGuideDataAsOf ?? '')
+  const dataAsOfRef = useRef(dataAsOf)
+  const priceGuideRef = useRef(priceGuide ?? '')
+  const changeDataAsOf = (value: string) => {
+    dataAsOfRef.current = value
+    setDataAsOf(value)
+  }
+  const savePriceGuide = () =>
+    updatePagePriceGuideFn({
+      data: {
+        connectedPageId,
+        priceGuide: priceGuideRef.current,
+        ...(dataAsOfRef.current ? { dataAsOf: dataAsOfRef.current } : {}),
+      },
+    })
   return (
     <div
       style={{
@@ -137,8 +155,32 @@ export function PageCustomPromptEditor({
         placeholder={m.settings_page_price_guide_placeholder()}
         maxLength={PRICE_GUIDE_MAX}
         initialValue={priceGuide}
-        onSave={(value) => updatePagePriceGuideFn({ data: { connectedPageId, priceGuide: value } })}
+        onSave={(value) => {
+          if (value !== priceGuideRef.current) {
+            priceGuideRef.current = value
+            changeDataAsOf('')
+          }
+          return savePriceGuide()
+        }}
       />
+
+      <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13 }}>
+        <span style={{ color: 'var(--color-ink-2)', fontWeight: 500 }}>
+          {m.settings_price_guide_as_of_label()}
+        </span>
+        <input
+          type="date"
+          value={dataAsOf}
+          onChange={(e) => {
+            changeDataAsOf(e.currentTarget.value)
+            void savePriceGuide().catch(() => changeDataAsOf(''))
+          }}
+          style={{ width: 'fit-content', padding: '4px 8px', fontFamily: 'inherit' }}
+        />
+        <span style={{ fontSize: 12, color: 'var(--color-ink-3)' }}>
+          {m.settings_price_guide_as_of_help()}
+        </span>
+      </label>
     </div>
   )
 }

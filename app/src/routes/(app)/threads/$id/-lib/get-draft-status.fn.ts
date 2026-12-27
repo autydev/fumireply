@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { authMiddleware } from '~/server/middleware/auth-middleware'
 import { aiDrafts } from '~/server/db/schema'
 import { withTenant } from '~/server/db/with-tenant'
+import { latestMetricId } from '~/server/services/draft-metric-lookup'
 
 const inputSchema = z.object({ conversationId: z.string().uuid() })
 
@@ -15,6 +16,8 @@ export type DraftStatus = {
   // draft. Client uses this to show a transient toast without overwriting the
   // textarea.
   error: string | null
+  // #116: 計測用の下書きの版の ID
+  metricId?: string | null
 }
 
 export const getDraftStatusFn = createServerFn({ method: 'POST' })
@@ -24,6 +27,7 @@ export const getDraftStatusFn = createServerFn({ method: 'POST' })
     return withTenant(context.user.tenantId, async (tx) => {
       const rows = await tx
         .select({
+          id: aiDrafts.id,
           status: aiDrafts.status,
           body: aiDrafts.body,
           error: aiDrafts.error,
@@ -46,6 +50,12 @@ export const getDraftStatusFn = createServerFn({ method: 'POST' })
       const raw = rows[0].status
       const status: 'pending' | 'ready' | 'failed' =
         raw === 'ready' || raw === 'failed' ? raw : 'pending'
-      return { status, body: rows[0].body ?? null, error: rows[0].error ?? null }
+      const metricId = await latestMetricId(tx, rows[0].id)
+      return {
+        status,
+        body: rows[0].body ?? null,
+        error: rows[0].error ?? null,
+        ...(metricId ? { metricId } : {}),
+      }
     })
   })

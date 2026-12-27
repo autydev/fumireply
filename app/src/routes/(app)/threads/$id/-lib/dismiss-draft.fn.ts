@@ -4,8 +4,13 @@ import { z } from 'zod'
 import { authMiddleware } from '~/server/middleware/auth-middleware'
 import { aiDrafts } from '~/server/db/schema'
 import { withTenant } from '~/server/db/with-tenant'
+import { markDiscarded } from '~/server/services/draft-metrics'
 
-const inputSchema = z.object({ conversationId: z.string().uuid() })
+const inputSchema = z.object({
+  conversationId: z.string().uuid(),
+  // #116: 入力欄に入っていた下書きの版
+  draftMetricId: z.string().uuid().optional(),
+})
 
 // Marks the conversation's active draft as dismissed so it is not re-shown after
 // the operator discards it. Includes 'failed' so discarding also clears a draft
@@ -26,5 +31,8 @@ export const dismissDraftFn = createServerFn({ method: 'POST' })
           ),
         )
     })
+    if (data.draftMetricId) {
+      await markDiscarded(context.user.tenantId, data.conversationId, data.draftMetricId)
+    }
     return { ok: true as const }
   })

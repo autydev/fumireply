@@ -28,6 +28,9 @@ vi.mock('./db/client', () => ({
   },
 }))
 
+const { mockRecordDraftMetric } = vi.hoisted(() => ({ mockRecordDraftMetric: vi.fn() }))
+vi.mock('./metrics', () => ({ recordDraftMetric: mockRecordDraftMetric }))
+
 vi.mock('./db/with-tenant', () => ({
   withTenant: mockWithTenant,
 }))
@@ -270,6 +273,39 @@ describe('handler — normal batch draft', () => {
     // prompt_tokens = input_tokens + cache_creation + cache_read = 100 + 80 + 0 = 180
     expect(setCall.promptTokens).toBe(180)
     expect(setCall.completionTokens).toBe(20)
+  })
+
+  it('records a draft metric only for a successful generation (#116)', async () => {
+    const readTx = buildReadTx()
+    const { mockTx: writeTx, updateWhere } = buildWriteTx()
+    mockWithTenant
+      .mockImplementationOnce(async (_id: string, fn: (tx: unknown) => unknown) => fn(readTx))
+      .mockImplementationOnce(async (_id: string, fn: (tx: unknown) => unknown) => fn(writeTx))
+    mockAnthropicCreate.mockResolvedValue(makeAnthropicResponse())
+
+    await handler(makeSqsEvent(draftJob()), {} as never, () => {})
+
+    expect(mockWithTenant).toHaveBeenCalledTimes(2)
+    expect(mockWithTenant).toHaveBeenNthCalledWith(1, TENANT_ID, expect.any(Function))
+    expect(mockWithTenant).toHaveBeenNthCalledWith(2, TENANT_ID, expect.any(Function))
+    expect(mockAnthropicCreate).toHaveBeenCalledOnce()
+    expect(updateWhere).toHaveBeenCalledOnce()
+
+    const setCall = writeTx.update.mock.results[0].value.set.mock.calls[0][0]
+    expect(setCall.status).toBe('ready')
+    expect(setCall.body).toBe('Test reply draft.')
+    expect(setCall.model).toBe('claude-haiku-4-5-20251001')
+    // prompt_tokens = input_tokens + cache_creation + cache_read = 100 + 80 + 0 = 180
+    expect(setCall.promptTokens).toBe(180)
+    expect(setCall.completionTokens).toBe(20)
+  
+    expect(mockRecordDraftMetric).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: CONVERSATION_ID,
+        draftBody: 'Test reply draft.',
+        isRegenerate: false,
+      }),
+    )
   })
 
   it('processes all records in a multi-record SQS event', async () => {

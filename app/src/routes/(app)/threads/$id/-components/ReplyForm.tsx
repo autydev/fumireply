@@ -7,6 +7,7 @@ import { createUploadUrlFn } from '../-lib/create-upload-url.fn'
 import { dismissDraftFn } from '../-lib/dismiss-draft.fn'
 import { regenerateDraftFn } from '../-lib/regenerate-draft.fn'
 import { saveDraftBodyFn } from '../-lib/save-draft-body.fn'
+import { markDraftPresentedFn, rateDraftFn } from '../-lib/draft-metric.fn'
 import { DraftBanner } from './DraftBanner'
 import { RegeneratePanel } from './RegeneratePanel'
 import { AutoSaveBadge } from '~/routes/(app)/-components/AutoSaveBadge'
@@ -65,6 +66,19 @@ export function ReplyForm({
   // primary failure signal is the `error` column returned by getDraftStatusFn.
   const regenStartBodyRef = useRef<string>('')
   const bodyRef = useRef(body)
+  // #116: 入力欄に入っている下書きの版。送信・破棄の計測に使う。
+  const metricIdRef = useRef<string | null>(null)
+  const presentDraft = useCallback(
+    (metricId: string | null | undefined) => {
+      metricIdRef.current = metricId ?? null
+      if (!metricId) return
+      // 計測の失敗は画面に影響させない
+      void Promise.resolve(
+        markDraftPresentedFn({ data: { conversationId, draftMetricId: metricId } }),
+      ).catch(() => {})
+    },
+    [conversationId],
+  )
   const draftStatusRef = useRef(draftStatus)
 
   // #83: persist edits to the active ready draft so a reload restores them.
@@ -98,6 +112,12 @@ export function ReplyForm({
     bodyRef.current = body
   }, [body])
 
+  // #116: 初期表示で下書きが入っている場合
+  useEffect(() => {
+    if (latestDraft?.status === 'ready' && latestDraft.body) presentDraft(latestDraft.metricId)
+    // 初回のみ。以降の差し替えは下の同期処理と handleDraftReady が扱う。
+  }, [])
+
   useEffect(() => {
     draftStatusRef.current = draftStatus
   }, [draftStatus])
@@ -121,12 +141,25 @@ export function ReplyForm({
     setDraftStatus('ready')
     if (!bodyRef.current.trim()) {
       setBody(latestDraft.body)
+      presentDraft(latestDraft.metricId)
     }
     // A different draft is now active — drop any leftover save badge so it can't
     // assert "保存済み" over a draft it never applied to (#84 badge staleness).
     resetSave()
     filledForInboundIdRef.current = latestInboundMessageId
-  }, [latestDraft, latestInboundMessageId, draftStatus, resetSave])
+  }, [latestDraft, latestInboundMessageId, draftStatus, resetSave, presentDraft])
+
+  // #116: 👍👎 を下書きの版に保存する (#87)
+  const handleFeedback = (value: 'up' | 'down') => {
+    const next = feedback === value ? null : value
+    setFeedback(next)
+    const draftMetricId = metricIdRef.current ?? latestDraft?.metricId
+    if (!draftMetricId) return
+    const rating = next === 'up' ? 1 : next === 'down' ? -1 : null
+    void Promise.resolve(
+      rateDraftFn({ data: { conversationId, draftMetricId, rating } }),
+    ).catch(() => {})
+  }
 
   const isWindowClosed = !conversation.within_24h_window
   const hoursRemaining = conversation.hours_remaining_in_window
@@ -153,8 +186,9 @@ export function ReplyForm({
     }
   }, [latestDraft?.status])
 
-  const handleDraftReady = useCallback((draftBody: string) => {
+  const handleDraftReady = useCallback((draftBody: string, metricId?: string) => {
     setBody(draftBody)
+    presentDraft(metricId)
     setDraftStatus('ready')
     resetSave()
     // 005: regenerate success → clear instruction, re-enable button.
@@ -162,7 +196,7 @@ export function ReplyForm({
     setIsRegenerating(false)
     isRegeneratingRef.current = false
     regenStartBodyRef.current = ''
-  }, [resetSave])
+  }, [resetSave, presentDraft])
 
   // 005: handle regenerate failure / timeout from DraftBanner.
   const handleRegenerateError = useCallback(
@@ -349,9 +383,11 @@ export function ReplyForm({
           conversationId,
           body,
           ...(hasReadyAttachment ? { attachment: { s3Key: attachment!.s3Key! } } : {}),
+          ...(metricIdRef.current ? { draftMetricId: metricIdRef.current } : {}),
         },
       })
       if (result.ok) {
+        metricIdRef.current = null
         resetSave()
         setBody('')
         setDraftStatus(null)
@@ -364,6 +400,7 @@ export function ReplyForm({
         const textSent = result.parts?.some((p) => p.kind === 'text' && p.ok) ?? false
         const imageFailed = result.parts?.some((p) => p.kind === 'image' && !p.ok) ?? false
         if (textSent && imageFailed) {
+          metricIdRef.current = null
           setBody('')
           setDraftStatus(null)
           resetSave()
@@ -521,7 +558,7 @@ export function ReplyForm({
                 </a>
               )}
               <button
-                onClick={() => setFeedback(feedback === 'up' ? null : 'up')}
+                onClick={() => handleFeedback('up')}
                 aria-label={m.reply_feedback_good()}
                 aria-pressed={feedback === 'up'}
                 style={{
@@ -538,7 +575,7 @@ export function ReplyForm({
                 <ThumbUpIcon size={11} />
               </button>
               <button
-                onClick={() => setFeedback(feedback === 'down' ? null : 'down')}
+                onClick={() => handleFeedback('down')}
                 aria-label={m.reply_feedback_bad()}
                 aria-pressed={feedback === 'down'}
                 style={{
@@ -703,9 +740,11 @@ export function ReplyForm({
                 setDraftStatus(null)
                 setError(null)
                 filledForInboundIdRef.current = latestInboundMessageId
-                void dismissDraftFn({ data: { conversationId } }).then(() =>
-                  router.invalidate(),
-                )
+                const draftMetricId = metricIdRef.current
+                metricIdRef.current = null
+                void dismissDraftFn({
+                  data: { conversationId, ...(draftMetricId ? { draftMetricId } : {}) },
+                }).then(() => router.invalidate())
               }}
               style={{
                 display: 'flex',

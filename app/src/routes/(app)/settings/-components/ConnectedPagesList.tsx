@@ -20,6 +20,7 @@ export function ConnectedPagesList({ connectedPages }: ConnectedPagesListProps) 
           pageName={page.pageName}
           customPrompt={page.customPrompt}
           priceGuide={page.priceGuide}
+          priceGuideDataAsOf={page.priceGuideDataAsOf}
         />
       ))}
     </div>

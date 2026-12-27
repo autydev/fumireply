@@ -7,6 +7,7 @@ import { aiDrafts, conversations, messages } from '~/server/db/schema'
 import { withTenant, type TenantTx } from '~/server/db/with-tenant'
 import { env } from '~/server/env'
 import { getAttachmentUrl } from '~/server/services/media-url'
+import { latestMetricId } from '~/server/services/draft-metric-lookup'
 
 const inputSchema = z.object({ id: z.string().uuid() })
 
@@ -77,6 +78,8 @@ export type ConversationDetail = {
     // Non-null when the last generation attempt failed. Drives the failure
     // banner + retry button in ReplyForm.
     error: string | null
+    // #116: 計測用の下書きの版の ID
+    metricId?: string | null
   } | null
   // 010: media バケットが設定済みなら送信側の画像添付 UI を出す。additive。
   mediaUploadEnabled: boolean
@@ -138,7 +141,12 @@ export async function handleGetConversation(
   // inserts a fresh pending row, so ordering by createdAt DESC lets the newer
   // pending/ready supersede the stale failed row.
   const activeDraftRows = await tx
-    .select({ status: aiDrafts.status, body: aiDrafts.body, error: aiDrafts.error })
+    .select({
+      id: aiDrafts.id,
+      status: aiDrafts.status,
+      body: aiDrafts.body,
+      error: aiDrafts.error,
+    })
     .from(aiDrafts)
     .where(
       and(
@@ -210,7 +218,13 @@ export async function handleGetConversation(
       activeDraft.status === 'ready' || activeDraft.status === 'failed'
         ? activeDraft.status
         : 'pending'
-    latestDraft = { body: activeDraft.body ?? '', status, error: activeDraft.error ?? null }
+    const metricId = await latestMetricId(tx, activeDraft.id)
+    latestDraft = {
+      body: activeDraft.body ?? '',
+      status,
+      error: activeDraft.error ?? null,
+      ...(metricId ? { metricId } : {}),
+    }
   }
 
   return {

@@ -51,6 +51,8 @@ SELECT id, tenant_id, outcome_at, draft_masked, sent_masked
 
 -- 5. 90 日を過ぎた本文の削除
 UPDATE draft_metrics
-   SET draft_masked = NULL, sent_masked = NULL, instruction_masked = NULL
+   SET draft_masked = NULL, sent_masked = NULL, instruction_masked = NULL,
+       fp_norm = NULL, fp_loose = NULL, fp_facts = NULL
  WHERE created_at < now() - interval '90 days'
-   AND (draft_masked IS NOT NULL OR sent_masked IS NOT NULL OR instruction_masked IS NOT NULL);
+   AND (draft_masked IS NOT NULL OR sent_masked IS NOT NULL OR instruction_masked IS NOT NULL
+        OR fp_norm IS NOT NULL);
