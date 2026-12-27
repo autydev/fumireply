@@ -24,7 +24,7 @@ vi.mock('~/server/db/client', () => ({
   dbAdmin: {},
 }))
 
-const META_MESSAGES_URL = 'https://graph.facebook.com/v19.0/me/messages'
+const META_MESSAGES_URL = 'https://graph.facebook.com/v27.0/me/messages'
 
 const s3Mock = mockClient(S3Client)
 

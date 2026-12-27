@@ -24,7 +24,7 @@ import { verifySignature } from './signature'
 
 const sqsClient = new SQSClient({ region: env.AWS_REGION })
 
-const GRAPH_API_BASE = 'https://graph.facebook.com/v19.0'
+const GRAPH_API_BASE = 'https://graph.facebook.com/v27.0'
 const IV_LENGTH = 12
 const AUTH_TAG_LENGTH = 16
 

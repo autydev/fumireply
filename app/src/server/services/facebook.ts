@@ -1,4 +1,4 @@
-const GRAPH_API_BASE = 'https://graph.facebook.com/v19.0'
+const GRAPH_API_BASE = 'https://graph.facebook.com/v27.0'
 const TIMEOUT_MS = 10000
 
 type FbErrorResponse = { error: { code: number; message: string; fbtrace_id?: string } }

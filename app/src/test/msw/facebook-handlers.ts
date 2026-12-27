@@ -1,6 +1,6 @@
 import { http, HttpResponse } from 'msw'
 
-const META_BASE = 'https://graph.facebook.com/v19.0'
+const META_BASE = 'https://graph.facebook.com/v27.0'
 
 // --- fb_exchange_token ---
 
