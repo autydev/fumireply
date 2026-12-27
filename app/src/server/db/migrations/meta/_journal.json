@@ -43,6 +43,13 @@
       "when": 1784855827646,
       "tag": "0005_add_page_price_guide",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798343312348,
+      "tag": "0006_draft_metrics",
+      "breakpoints": true
     }
   ]
 }

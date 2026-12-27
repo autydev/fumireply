@@ -52,6 +52,9 @@ vi.mock('./db/client', () => ({
   },
 }))
 
+const { mockRecordDraftMetric } = vi.hoisted(() => ({ mockRecordDraftMetric: vi.fn() }))
+vi.mock('./metrics', () => ({ recordDraftMetric: mockRecordDraftMetric }))
+
 vi.mock('./db/with-tenant', () => ({
   withTenant: mockWithTenant,
 }))

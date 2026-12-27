@@ -26,7 +26,7 @@ export function DraftBanner({
   initialStatus: 'pending' | 'ready' | 'failed'
   // 005: which timeout policy to use for this banner instance.
   mode?: Mode
-  onReady: (body: string) => void
+  onReady: (body: string, metricId?: string) => void
   // 005: failure / timeout signal so the parent can show a toast and re-enable
   // the regenerate button.
   onError?: (reason: ErrorReason, message?: string) => void
@@ -76,7 +76,10 @@ export function DraftBanner({
             onError?.('regenerate_failed', result.error)
             return
           }
-          if (result.body !== null) onReady(result.body)
+          if (result.body !== null) {
+            if (result.metricId) onReady(result.body, result.metricId)
+            else onReady(result.body)
+          }
           setVisible(false)
         } else if (result.status === 'failed') {
           // Auto-batch failure path (#004 behavior). No error toast here — the

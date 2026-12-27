@@ -10,6 +10,8 @@ import { getAttachmentUrl } from '~/server/services/media-url'
 import { SEND_TOTAL_BUDGET_MS } from '~/server/services/media-upload'
 import { maybeEnqueueSummaryJob } from '~/server/services/summary-trigger'
 import { isUniqueViolation, META_MESSAGE_ID_UNIQUE } from '~/server/db/errors'
+import { markDiscarded, markSent } from '~/server/services/draft-metrics'
+import { hasPlaceholder } from '../../../../../../../shared/metrics'
 import {
   TWENTY_FOUR_HOURS_MS,
   logAttachmentValidationFailure,
@@ -29,6 +31,8 @@ const inputSchema = z
     conversationId: z.string().uuid(),
     body: z.string().trim(),
     attachment: z.object({ s3Key: z.string() }).optional(),
+    // #116: 入力欄に入っていた下書きの版 (計測用)
+    draftMetricId: z.string().uuid().optional(),
   })
   .refine((d) => d.body.length > 0 || d.attachment !== undefined, {
     message: 'body or attachment required',
@@ -41,12 +45,18 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
     const tenantId = context.user.tenantId
     const sentByAuthUid = context.user.id
 
+    // #116: 復元されていないプレースホルダーが残る本文は送らない。
+    if (hasPlaceholder(data.body)) {
+      return { ok: false, error: 'validation_failed' }
+    }
+
     // ─── attachment パス (parts 逐次 + 共有 deadline) ───────────────────────
     if (data.attachment) {
       return handleAttachmentSend(tenantId, sentByAuthUid, {
         conversationId: data.conversationId,
         body: data.body,
         attachment: data.attachment,
+        draftMetricId: data.draftMetricId,
       })
     }
 
@@ -170,6 +180,15 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
     })
 
     if (result.ok) {
+      if (data.draftMetricId) {
+        await markSent({
+          tenantId,
+          conversationId: data.conversationId,
+          id: data.draftMetricId,
+          messageId: result.message.id,
+          body: data.body,
+        })
+      }
       await maybeEnqueueSummaryJob(data.conversationId, tenantId)
     }
 
@@ -184,7 +203,12 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
 async function handleAttachmentSend(
   tenantId: string,
   sentByAuthUid: string,
-  data: { conversationId: string; body: string; attachment: { s3Key: string } },
+  data: {
+    conversationId: string
+    body: string
+    attachment: { s3Key: string }
+    draftMetricId?: string
+  },
 ): Promise<SendReplyResult> {
   // TX_prep: window 検証 + page token 取得 (INSERT はパーツ毎)
   const prep = await withTenant(tenantId, async (tx) => {
@@ -235,12 +259,15 @@ async function handleAttachmentSend(
   const partResults: PartResult[] = []
   let lastOkRow: { id: string; body: string; timestamp: Date } | undefined
   let firstError: SendError | undefined
+  let textMessageId: string | undefined
 
   for (const part of parts) {
     const r = await runPartLive({ tenantId, sentByAuthUid, conversationId: data.conversationId, customerPsid: prep.customerPsid, pageAccessToken }, deadlineMs, part)
     partResults.push({ kind: part.kind, ok: r.ok, error: r.ok ? undefined : r.error })
-    if (r.ok) lastOkRow = r.row
-    else if (!firstError) firstError = r.error
+    if (r.ok) {
+      lastOkRow = r.row
+      if (part.kind === 'text') textMessageId = r.row.id
+    } else if (!firstError) firstError = r.error
   }
 
   const anyOk = partResults.some((p) => p.ok)
@@ -252,6 +279,18 @@ async function handleAttachmentSend(
         .set({ status: 'dismissed', updatedAt: new Date() })
         .where(and(eq(aiDrafts.conversationId, data.conversationId), inArray(aiDrafts.status, ['pending', 'ready'])))
     })
+    // #116: 本文を送れたら sent。画像のみの送信は下書きを使っていないので discarded。
+    if (data.draftMetricId && textMessageId) {
+      await markSent({
+        tenantId,
+        conversationId: data.conversationId,
+        id: data.draftMetricId,
+        messageId: textMessageId,
+        body: data.body,
+      })
+    } else if (data.draftMetricId && !data.body) {
+      await markDiscarded(tenantId, data.conversationId, data.draftMetricId)
+    }
     await maybeEnqueueSummaryJob(data.conversationId, tenantId)
   }
 

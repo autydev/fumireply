@@ -10,6 +10,8 @@ export type ConnectedPageSetting = {
   connectedAt: string
   customPrompt: string | null
   priceGuide: string | null
+  // #116: オペレーターが入力した基準日。自動補完の場合は null。
+  priceGuideDataAsOf?: string | null
 }
 
 export type ListSettingsResult = {
@@ -28,6 +30,8 @@ export async function handleListSettings(tenantId: string): Promise<ListSettings
           connectedAt: connectedPages.connectedAt,
           customPrompt: connectedPages.customPrompt,
           priceGuide: connectedPages.priceGuide,
+          priceGuideDataAsOf: connectedPages.priceGuideDataAsOf,
+          priceGuideDataAsOfSource: connectedPages.priceGuideDataAsOfSource,
         })
         .from(connectedPages)
         .orderBy(desc(connectedPages.connectedAt))
@@ -44,6 +48,7 @@ export async function handleListSettings(tenantId: string): Promise<ListSettings
         connectedAt: p.connectedAt.toISOString(),
         customPrompt: p.customPrompt,
         priceGuide: p.priceGuide,
+        priceGuideDataAsOf: p.priceGuideDataAsOfSource === 'operator' ? p.priceGuideDataAsOf : null,
       })),
     }
   } catch (error) {
