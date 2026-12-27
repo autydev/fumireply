@@ -236,7 +236,7 @@
   <tbody>
     <tr>
       <td>Webhook Lambda</td>
-      <td>署名検証 OK / 署名検証 NG が両方ログに出ること、<code>X-Hub-Signature-256</code> の不一致時 403 になること</td>
+      <td>署名検証 OK / 署名検証 NG が両方ログに出ること、<code>X-Hub-Signature-256</code> の不一致時 401 になること</td>
       <td>CloudWatch Logs <code>/aws/lambda/fumireply-webhook</code>。一度わざと App Secret を間違えて NG ケースも見ておく</td>
     </tr>
     <tr>

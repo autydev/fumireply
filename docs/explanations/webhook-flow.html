@@ -293,7 +293,7 @@ curl -i "https://review.fumireply.ecsuite.work/api/webhook?hub.mode=subscribe&hu
       </tr>
       <tr>
         <td class="arr"></td><td class="arr"></td><td class="arr"></td><td class="arr">●</td><td class="arr"></td>
-        <td><span class="err">署名不一致</span>: <span class="pill err">403</span> 即返却。<span class="note">攻撃者・誤設定の防御線。</span></td>
+        <td><span class="err">署名不一致</span>: <span class="pill err">401</span> 即返却。<span class="note">攻撃者・誤設定の防御線。</span></td>
       </tr>
       <tr>
         <td class="arr"></td><td class="arr"></td><td class="arr"></td><td class="arr">●</td><td class="arr">→</td>
@@ -421,7 +421,7 @@ terraform apply -target=module.static_site</code></pre>
 </ol>
 
 <div class="callout note">
-  Webhook 登録が通ったあと、<strong>POST 用に署名検証が機能するかも追加で curl 検証</strong>しておくと安心。<a href="./webhook.html">webhook.html</a> §署名検証 を参照。署名検証が通っていない POST には Lambda が 403 を返す設計なので、初動でうっかり通る方が事故。
+  Webhook 登録が通ったあと、<strong>POST 用に署名検証が機能するかも追加で curl 検証</strong>しておくと安心。<a href="./webhook.html">webhook.html</a> §署名検証 を参照。署名検証が通っていない POST には Lambda が 401 を返す設計なので、初動でうっかり通る方が事故。
 </div>
 
 </div>

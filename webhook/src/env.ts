@@ -5,6 +5,8 @@ const schema = z.object({
   SQS_QUEUE_URL: z.string().min(1),
   AWS_REGION: z.string().min(1).default('ap-northeast-1'),
   MASTER_KEY_SSM_PATH: z.string().min(1).default('/fumireply/master-encryption-key'),
+  // #114: 受信ボディを入れる ingest キュー。未設定時は同期処理する。
+  INGEST_QUEUE_URL: z.string().default(''),
   // Debounce window for draft generation. Consecutive inbound messages within
   // this window coalesce into a single conversation-scoped draft (SQS DelaySeconds).
   DRAFT_DEBOUNCE_SECONDS: z.coerce.number().int().min(0).max(900).default(20),

@@ -74,6 +74,18 @@ data "aws_iam_policy_document" "webhook_lambda_policy" {
     }
   }
 
+  # #114: ingest キュー (受信側が送り、同じ Lambda が受け取る)
+  statement {
+    sid = "SQSIngest"
+    actions = [
+      "sqs:SendMessage",
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:GetQueueAttributes",
+    ]
+    resources = [aws_sqs_queue.ingest.arn]
+  }
+
   statement {
     sid = "CloudWatchLogs"
     actions = [
@@ -103,6 +115,62 @@ resource "aws_cloudwatch_log_group" "webhook_lambda" {
 }
 
 ###############################################################################
+# Ingest queue (#114)
+#
+# 受信ボディ (顧客の本文を含む) を一時的に置くので SSE を有効にする。
+# 可視性タイムアウトは Lambda timeout の 6 倍。
+###############################################################################
+
+resource "aws_sqs_queue" "ingest_dlq" {
+  name                      = "${var.name_prefix}-webhook-ingest-dlq"
+  message_retention_seconds = 1209600 # 14 days
+  sqs_managed_sse_enabled   = true
+  tags                      = var.tags
+}
+
+resource "aws_sqs_queue" "ingest" {
+  name                       = "${var.name_prefix}-webhook-ingest-queue"
+  visibility_timeout_seconds = 360
+  message_retention_seconds  = 345600 # 4 days
+  sqs_managed_sse_enabled    = true
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.ingest_dlq.arn
+    maxReceiveCount     = 5
+  })
+
+  tags = var.tags
+}
+
+resource "aws_lambda_event_source_mapping" "ingest" {
+  event_source_arn = aws_sqs_queue.ingest.arn
+  function_name    = aws_lambda_function.webhook.arn
+  batch_size       = 1
+
+  scaling_config {
+    maximum_concurrency = 5 # DB 接続数を抑える
+  }
+
+  depends_on = [aws_iam_role_policy.webhook_lambda]
+}
+
+resource "aws_cloudwatch_metric_alarm" "ingest_dlq" {
+  alarm_name          = "${var.name_prefix}-webhook-ingest-dlq"
+  alarm_description   = "Webhook events could not be processed and reached the DLQ"
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = aws_sqs_queue.ingest_dlq.name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [var.alarm_sns_topic_arn]
+  tags                = var.tags
+}
+
+###############################################################################
 # Lambda Function
 ###############################################################################
 
@@ -111,10 +179,10 @@ resource "aws_lambda_function" "webhook" {
   role          = aws_iam_role.webhook_lambda.arn
   runtime       = "nodejs22.x"
   handler       = "handler.handler"
-  # 009: 添付メディアの同期ダウンロード (最大 25MB) を受信処理内で行うため、
-  # 512MB/10s から引き上げ (research.md R6)。
+  # 009: 添付メディア (最大 25MB) をダウンロードするため 1024MB (research.md R6)。
+  # #114: ダウンロードは ingest キューの処理側で行うので timeout は 60s。
   memory_size = 1024
-  timeout     = 20
+  timeout     = 60
 
   s3_bucket = var.lambda_package_s3_bucket
   s3_key    = var.lambda_package_s3_key
@@ -123,6 +191,7 @@ resource "aws_lambda_function" "webhook" {
     variables = {
       SSM_PATH_PREFIX                 = var.ssm_path_prefix
       SQS_QUEUE_URL                   = var.sqs_queue_url
+      INGEST_QUEUE_URL                = aws_sqs_queue.ingest.url
       AI_SUMMARY_QUEUE_URL            = var.summary_queue_url
       SUMMARY_TRIGGER_THRESHOLD_CHARS = var.summary_trigger_threshold_chars
       SUMMARY_PIPELINE_ENABLED        = var.summary_pipeline_enabled

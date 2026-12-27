@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs'
-import type { APIGatewayProxyEventV2 } from 'aws-lambda'
+import type { APIGatewayProxyEventV2, SQSEvent } from 'aws-lambda'
 
 const APP_SECRET = 'test-app-secret-abc123'
 const VERIFY_TOKEN = 'test-verify-token'
@@ -37,6 +37,7 @@ const {
     SQS_QUEUE_URL: 'https://sqs.ap-northeast-1.amazonaws.com/123/test-queue',
     AWS_REGION: 'ap-northeast-1',
     MEDIA_BUCKET_NAME: 'test-media-bucket',
+    INGEST_QUEUE_URL: '',
   },
 }))
 
@@ -72,7 +73,7 @@ vi.mock('./db/with-tenant', () => ({
 
 const sqsMock = mockClient(SQSClient)
 
-const { handler } = await import('./handler')
+const { handler, splitForQueue } = await import('./handler')
 
 // --- helpers ---
 function sign(body: string): string {
@@ -189,6 +190,7 @@ beforeEach(() => {
   mockMaybeEnqueueSummaryJob.mockReset()
   mockMaybeEnqueueSummaryJob.mockResolvedValue(undefined)
   mockEnv.MEDIA_BUCKET_NAME = 'test-media-bucket'
+  mockEnv.INGEST_QUEUE_URL = ''
   mockDownloadAttachment.mockReset()
   mockStoreAttachment.mockReset()
   // 既定は成功: 個別テストで失敗/超過を上書きする
@@ -1129,5 +1131,202 @@ describe('POST /api/webhook — media attachments (009)', () => {
       })
       warnSpy.mockRestore()
     })
+  })
+})
+
+// --- #114: 受信と処理の分離 ---
+
+const INGEST_URL = 'https://sqs.ap-northeast-1.amazonaws.com/123/ingest-queue'
+
+function makeQueueEvent(body: string, receiveCount = 1): SQSEvent {
+  return {
+    Records: [{ body, attributes: { ApproximateReceiveCount: String(receiveCount) } }],
+  } as unknown as SQSEvent
+}
+
+// select().from().where().limit() が呼ばれた順に results を返す tx
+function makeTx(results: unknown[][], opts: { duplicate?: boolean } = {}) {
+  let selectCount = 0
+  const chain: Record<string, unknown> = {}
+  chain.select = () => chain
+  chain.from = () => chain
+  chain.where = () => chain
+  chain.limit = () => Promise.resolve(results[selectCount++] ?? [])
+  chain.insert = () => ({
+    values: () => ({
+      onConflictDoUpdate: () => ({
+        returning: async () => [{ id: CONV_UUID, customerName: 'Alice' }],
+      }),
+      onConflictDoNothing: () => ({
+        returning: async () => (opts.duplicate ? [] : [{ id: NEW_MSG_UUID }]),
+      }),
+    }),
+  })
+  return chain
+}
+
+function mockKnownPage(): void {
+  mockDbAdminWhere.mockResolvedValue([
+    { tenantId: TENANT_ID, id: PAGE_UUID, pageAccessTokenEncrypted: Buffer.alloc(32) },
+  ])
+}
+
+describe('POST /api/webhook — ingest キュー (#114)', () => {
+  beforeEach(() => {
+    mockEnv.INGEST_QUEUE_URL = INGEST_URL
+    mockSsm.mockResolvedValue(APP_SECRET)
+  })
+
+  it('受信ボディをそのままキューに入れ、DB や添付取得をせず 200 を返す', async () => {
+    sqsMock.on(SendMessageCommand).resolves({})
+    const event = makePostEvent(stickerPayload)
+
+    const result = await handler(event)
+
+    expect(result).toEqual({ statusCode: 200, body: 'EVENT_RECEIVED' })
+    const calls = sqsMock.commandCalls(SendMessageCommand)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.args[0].input).toEqual({ QueueUrl: INGEST_URL, MessageBody: event.body })
+    expect(mockDbAdminWhere).not.toHaveBeenCalled()
+    expect(mockWithTenant).not.toHaveBeenCalled()
+    expect(mockDownloadAttachment).not.toHaveBeenCalled()
+  })
+
+  it('キューに入れられなければ失敗させる (Meta の再送に任せる)', async () => {
+    sqsMock.on(SendMessageCommand).rejects(new Error('SQS down'))
+    await expect(handler(makePostEvent(textPayload))).rejects.toThrow('SQS down')
+  })
+
+  it('署名が不正ならキューに入れない', async () => {
+    const result = await handler(makePostEvent(textPayload, { badSig: true }))
+    expect(result).toMatchObject({ statusCode: 401 })
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0)
+  })
+
+  it('escaped unicode のボディを受け取ったバイト列のまま検証する', async () => {
+    sqsMock.on(SendMessageCommand).resolves({})
+    const body = '{"object":"page","entry":[],"note":"\\u00e4\\u00f6\\u00e5"}'
+    const event = { ...makePostEvent({}), body, headers: { 'x-hub-signature-256': sign(body) } }
+    expect(await handler(event)).toMatchObject({ statusCode: 200 })
+  })
+
+  it('base64 エンコードされた非 ASCII ボディを検証できる', async () => {
+    sqsMock.on(SendMessageCommand).resolves({})
+    const body = '{"object":"page","entry":[],"note":"こんにちは"}'
+    const event = {
+      ...makePostEvent({}),
+      body: Buffer.from(body, 'utf-8').toString('base64'),
+      isBase64Encoded: true,
+      headers: { 'x-hub-signature-256': sign(body) },
+    }
+    expect(await handler(event)).toMatchObject({ statusCode: 200 })
+    expect(sqsMock.commandCalls(SendMessageCommand)[0]!.args[0].input.MessageBody).toBe(body)
+  })
+})
+
+describe('splitForQueue (#114)', () => {
+  it('上限以内なら再シリアライズせず 1 件で返す', () => {
+    const body = '{"object":"page", "entry":[]}'
+    expect(splitForQueue(body)).toEqual([body])
+  })
+
+  it('上限を超える場合はイベント単位に分け、順序と件数を保つ', () => {
+    const events = Array.from({ length: 10 }, (_, i) => ({ n: i, pad: 'x'.repeat(100) }))
+    const body = JSON.stringify({ object: 'page', entry: [{ id: PAGE_ID, messaging: events }] })
+
+    const parts = splitForQueue(body, 400)
+
+    expect(parts.length).toBeGreaterThan(1)
+    for (const part of parts) expect(Buffer.byteLength(part)).toBeLessThanOrEqual(400)
+    expect(parts.flatMap((p) => JSON.parse(p).entry[0].messaging)).toEqual(events)
+  })
+})
+
+describe('ingest キューの処理 (#114)', () => {
+  beforeEach(() => {
+    mockKnownPage()
+  })
+
+  it('メッセージを保存して下書きジョブを投入する', async () => {
+    mockWithTenant.mockResolvedValue({
+      conversationId: CONV_UUID,
+      newMessageId: NEW_MSG_UUID,
+      needsNameFetch: false,
+    })
+    sqsMock.on(SendMessageCommand).resolves({})
+
+    await handler(makeQueueEvent(JSON.stringify(textPayload)))
+
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1)
+  })
+
+  it('下書きジョブの投入に失敗したら例外にする (SQS が再試行する)', async () => {
+    mockWithTenant.mockResolvedValue({
+      conversationId: CONV_UUID,
+      newMessageId: NEW_MSG_UUID,
+      needsNameFetch: false,
+    })
+    sqsMock.on(SendMessageCommand).rejects(new Error('SQS down'))
+
+    await expect(handler(makeQueueEvent(JSON.stringify(textPayload)))).rejects.toThrow(
+      'draft_enqueue_failed',
+    )
+  })
+
+  it('再試行では、重複メッセージでも下書きが pending なら投入し直す', async () => {
+    const tx = makeTx([[{ id: 'draft-1' }], [{ id: NEW_MSG_UUID }]], { duplicate: true })
+    mockWithTenant.mockImplementation((_t: string, fn: (t: unknown) => unknown) => fn(tx))
+    sqsMock.on(SendMessageCommand).resolves({})
+
+    await handler(makeQueueEvent(JSON.stringify(textPayload), 2))
+
+    const calls = sqsMock.commandCalls(SendMessageCommand)
+    expect(calls).toHaveLength(1)
+    expect(JSON.parse(calls[0]!.args[0].input.MessageBody!)).toMatchObject({
+      conversationId: CONV_UUID,
+      triggerMessageId: NEW_MSG_UUID,
+    })
+  })
+
+  it('初回処理の重複メッセージ (Meta の再送) は投入しない', async () => {
+    const tx = makeTx([[{ id: 'draft-1' }], [{ id: NEW_MSG_UUID }]], { duplicate: true })
+    mockWithTenant.mockImplementation((_t: string, fn: (t: unknown) => unknown) => fn(tx))
+
+    await handler(makeQueueEvent(JSON.stringify(textPayload), 1))
+
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0)
+  })
+
+  it('不正なイベントがあっても残りのイベントは処理する', async () => {
+    mockWithTenant.mockResolvedValue({
+      conversationId: CONV_UUID,
+      newMessageId: NEW_MSG_UUID,
+      needsNameFetch: false,
+    })
+    sqsMock.on(SendMessageCommand).resolves({})
+    const valid = textPayload.entry[0]!.messaging[0]
+    const payload = {
+      object: 'page',
+      entry: [{ id: PAGE_ID, messaging: [{ broken: true }, valid] }],
+    }
+
+    await handler(makeQueueEvent(JSON.stringify(payload)))
+
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1)
+  })
+
+  it('1 件の処理が失敗しても残りを処理してから例外にする', async () => {
+    mockWithTenant.mockRejectedValueOnce(new Error('db down')).mockResolvedValue({
+      conversationId: CONV_UUID,
+      newMessageId: NEW_MSG_UUID,
+      needsNameFetch: false,
+    })
+    sqsMock.on(SendMessageCommand).resolves({})
+    const first = textPayload.entry[0]!.messaging[0]
+    const payload = { object: 'page', entry: [{ id: PAGE_ID, messaging: [first, first] }] }
+
+    await expect(handler(makeQueueEvent(JSON.stringify(payload)))).rejects.toThrow('db down')
+
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1)
   })
 })
