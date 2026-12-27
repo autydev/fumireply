@@ -86,20 +86,39 @@ export interface Fingerprint {
   facts: string
 }
 
+// 同じ金額・数値の書き方の違いをそろえる。円は「¥1000」「1000円」「JPY 1000」を同じに、
+// 数値は末尾の 0 (10.0) を落とす。「$」はどの通貨か決められないのでそのまま。URL は変えない。
+const AMOUNT =
+  /(https?:\/\/\S+)|(?:¥|\bJPY)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)(?:\s*(円|JPY\b))?/gi
+
+function canonical(text: string): string {
+  const trimZeros = (n: string) => (n.includes('.') ? n.replace(/\.?0+$/, '') : n)
+  return text
+    .replace(/(?<=\d),(?=\d{3})/g, '')
+    .replace(AMOUNT, (_, url?: string, prefixed?: string, plain?: string, suffix?: string) => {
+      if (url) return url
+      if (prefixed) return ` JPY:${trimZeros(prefixed)} `
+      return suffix ? ` JPY:${trimZeros(plain!)} ` : trimZeros(plain!)
+    })
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 /**
  * 比較用の指紋。原文を保存せずに重大度を判定するためのハッシュで、判定後は消す。
  */
 export function fingerprint(text: string): Fingerprint {
   const norm = text.normalize('NFKC').replace(/\s+/g, ' ').trim()
-  const loose = norm.toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '')
-  const digits = norm.replace(/(?<=\d),(?=\d{3})/g, '')
-  const facts = digits.match(
-    /https?:\/\/\S+|\d+(?:\.\d+)?|[$¥€£]|\b(?:USD|JPY|SGD|EUR|GBP|HKD|TWD)\b/gi,
+  const same = canonical(norm)
+  const loose = same.toLowerCase().replace(/[\p{P}\p{S}\s]/gu, '')
+  const facts = same.match(
+    /https?:\/\/\S+|JPY:\d+(?:\.\d+)?|\d+(?:\.\d+)?|[$¥€£]|\b(?:USD|JPY|SGD|EUR|GBP|HKD|TWD)\b/gi,
   )
   return {
     norm: sha256(norm),
     loose: sha256(loose),
-    facts: sha256(JSON.stringify((facts ?? []).map((f) => f.toUpperCase()).sort())),
+    // 並び順も比べる (価格の付け替えを事実修正にするため)
+    facts: sha256(JSON.stringify((facts ?? []).map((f) => f.toUpperCase()))),
   }
 }
 

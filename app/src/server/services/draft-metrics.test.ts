@@ -39,8 +39,22 @@ describe('severity', () => {
     ['It costs $85 and we have it.', 2],
     ['It is $95. In stock!', 3],
     ['It is ¥85. In stock!', 3],
+    ['It is $85.00. In stock!', 1],
   ])('%s → %i', (sent, expected) => {
     expect(severity(draft, sent)).toBe(expected)
+  })
+
+  it.each([
+    ['A is $10, B is $20', 'A is $20, B is $10', 3],
+    ['1000円です', '¥1000です', 1],
+    ['¥1,000です', 'JPY 1000です', 1],
+    ['It is 10 dollars', 'It is 10.0 dollars', 1],
+    ['It is 100 dollars', 'It is 10 dollars', 3],
+    ['It is $10.', 'It is USD 10.', 3],
+    ['1000円です', '1000ドルです', 3],
+    ['see https://example.com/v1.0', 'see https://example.com/v1', 3],
+  ])('%s → %s は %i', (before, after, expected) => {
+    expect(severity(fingerprint(before), after)).toBe(expected)
   })
 })
 
