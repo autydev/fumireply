@@ -1,4 +1,4 @@
--- P0 週次集計クエリ案 (#113)。週は日本時間の月曜始まり。
+-- P0 週次集計クエリ (#113)。週は日本時間の月曜始まり。
 -- RLS を越えて全テナントを集計するため service role で実行する。
 
 -- 1. 修正率
@@ -49,7 +49,7 @@ SELECT id, tenant_id, outcome_at, draft_masked, sent_masked
    AND outcome_at >= now() - interval '7 days'
  ORDER BY outcome_at;
 
--- 5. 90 日を過ぎた本文の削除 (案 B の場合)
+-- 5. 90 日を過ぎた本文の削除
 UPDATE draft_metrics
    SET draft_masked = NULL, sent_masked = NULL, instruction_masked = NULL
  WHERE created_at < now() - interval '90 days'
