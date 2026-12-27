@@ -98,9 +98,10 @@ function draftJob(overrides: Record<string, unknown> = {}) {
 // Read tx mock for the conversation-scoped flow. Query order:
 //   1. latest inbound text (coalesce)  — from().where().orderBy().limit()
 //   2. settings (leftJoin)             — from().leftJoin().where()
-//   3. last outbound ts (008)          — from().where().orderBy().limit()
-//   4. unanswered batch                — from().where().orderBy().limit()
-//   5. context history                 — from().where().orderBy().limit()
+//   3. page price_guide data_as_of     — from().innerJoin().where()
+//   4. last outbound ts (008)          — from().where().orderBy().limit()
+//   5. unanswered batch                — from().where().orderBy().limit()
+//   6. context history                 — from().where().orderBy().limit()
 function buildReadTx({
   latestInboundId = MESSAGE_ID,
   unansweredRows = [{ body: 'Customer question here.' }],
@@ -116,7 +117,7 @@ function buildReadTx({
       where: vi.fn(() => ({ orderBy: vi.fn(() => ({ limit: vi.fn(() => Promise.resolve(rows)) })) })),
     })),
   })
-  return {
+  const tx = {
     select: vi.fn(() => {
       n++
       if (n === 1) return limitChain(latestInboundId ? [{ id: latestInboundId }] : [])
@@ -138,11 +139,21 @@ function buildReadTx({
             })),
           })),
         }
-      if (n === 3) return limitChain([{ ts: null }])
-      if (n === 4) return limitChain(unansweredRows)
+      if (n === 3)
+        return {
+          from: vi.fn(() => ({
+            innerJoin: vi.fn(() => ({ where: vi.fn(() => Promise.resolve([])) })),
+          })),
+        }
+      if (n === 4) return limitChain([{ ts: null }])
+      if (n === 5) return limitChain(unansweredRows)
       return limitChain(historyRows)
     }),
   }
+  // savepoint (tx.transaction) は同じモックをそのまま渡す
+  return Object.assign(tx, {
+    transaction: vi.fn(async (fn: (sp: unknown) => unknown) => fn(tx)),
+  })
 }
 
 function buildWriteTx(onUpdate: (v: DraftUpdate) => void) {

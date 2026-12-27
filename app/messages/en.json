@@ -30,6 +30,7 @@
   "reply_error_generic": "Send failed.",
   "reply_draft_generating": "Generating draft...",
   "reply_error_validation_failed": "Invalid input.",
+  "reply_error_placeholder": "The message still contains a placeholder such as ⟦NAME_1⟧. Please rewrite it before sending.",
   "reply_error_send_failed": "An error occurred while sending.",
   "thread_attach_image": "Attach image",
   "thread_attach_remove": "Remove attachment",
