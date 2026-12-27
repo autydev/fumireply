@@ -20,6 +20,8 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
   let admin: ReturnType<typeof postgres>
   let sql: ReturnType<typeof postgres>
   let service: typeof import('~/server/services/draft-metrics')
+  let consume: typeof import('~/server/services/consume-draft')
+  let withTenant: typeof import('~/server/db/with-tenant').withTenant
 
   beforeAll(async () => {
     admin = postgres(ADMIN_URL!, { max: 1 })
@@ -45,6 +47,8 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
       vi.stubEnv(key, value)
     }
     service = await import('~/server/services/draft-metrics')
+    consume = await import('~/server/services/consume-draft')
+    ;({ withTenant } = await import('~/server/db/with-tenant'))
 
     await sql`insert into tenants (id, slug, name, plan, status) values (${TENANT}, 't', 'T', 'free', 'active')`
     await sql`insert into connected_pages (id, tenant_id, page_id, page_name, page_access_token_encrypted, webhook_verify_token_ssm_key)
@@ -106,5 +110,17 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
 
     const [row] = await sql`select outcome, severity_auto, fp_norm from draft_metrics where id = ${shown}`
     expect(row).toMatchObject({ outcome: 'sent', severity_auto: 3, fp_norm: null })
+  })
+  it('failed の下書きがある状態で版の ID なしに送信しても、ハッシュを消す', async () => {
+    await sql`delete from draft_metrics`
+    await sql`delete from ai_drafts`
+    await metric(await draft('failed'), null)
+
+    await withTenant(TENANT, (tx) => consume.consumeDraft(tx, CONV))
+    await service.clearDeadHashes(TENANT, CONV)
+
+    expect(await hashed()).toEqual([])
+    const [row] = await sql`select status from ai_drafts`
+    expect(row.status).toBe('dismissed')
   })
 })

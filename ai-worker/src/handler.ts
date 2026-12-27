@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { dbAdmin } from './db/client'
 import { withTenant } from './db/with-tenant'
 import { aiDrafts, connectedPages, conversations, messages } from './db/schema'
-import { recordDraftMetric } from './metrics'
+import { clearDeadHashes, recordDraftMetric } from './metrics'
 import { getSsmParameter } from './services/ssm'
 import {
   BASE_SYSTEM_PROMPT,
@@ -108,8 +108,8 @@ async function callAnthropicWithRetry(
   throw lastError
 }
 
-// Marks the conversation's active (pending) draft as dismissed — used when there
-// is nothing to answer (the unanswered batch is empty).
+// Marks the conversation's draft as dismissed — used when there is nothing to
+// answer (the unanswered batch is empty). A leftover 'failed' draft is moot too.
 async function dismissActiveDraft(tenantId: string, conversationId: string): Promise<void> {
   await withTenant(tenantId, async (tx) => {
     await tx
@@ -118,9 +118,10 @@ async function dismissActiveDraft(tenantId: string, conversationId: string): Pro
       .where(
         and(
           eq(aiDrafts.conversationId, conversationId),
-          inArray(aiDrafts.status, ['pending', 'ready']),
+          inArray(aiDrafts.status, ['pending', 'ready', 'failed']),
         ),
       )
+    await clearDeadHashes(tx, conversationId)
   })
 }
 
