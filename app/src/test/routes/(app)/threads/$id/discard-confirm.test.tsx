@@ -9,7 +9,7 @@ import type { ConversationDetail } from '~/routes/(app)/threads/$id/-lib/get-con
 vi.mock('~/routes/(app)/threads/$id/-lib/save-draft-body.fn', () => ({ saveDraftBodyFn: vi.fn() }))
 vi.mock('~/routes/(app)/threads/$id/-lib/send-reply.fn', () => ({ sendReplyFn: vi.fn() }))
 vi.mock('~/routes/(app)/threads/$id/-lib/dismiss-draft.fn', () => ({
-  dismissDraftFn: vi.fn().mockResolvedValue({ ok: true }),
+  dismissDraftFn: vi.fn(),
 }))
 vi.mock('~/routes/(app)/threads/$id/-lib/regenerate-draft.fn', () => ({
   regenerateDraftFn: vi.fn(),
@@ -41,25 +41,40 @@ const conversation: ConversationDetail['conversation'] = {
 
 type Draft = ConversationDetail['latest_draft']
 
-async function renderForm() {
+const shownDraft: Draft = {
+  body: 'AI draft',
+  status: 'ready',
+  error: null,
+  draftId: 'd1',
+  version: '100:5',
+}
+
+async function renderForm(initial: Draft = shownDraft) {
   const { ReplyForm } = await import('~/routes/(app)/threads/$id/-components/ReplyForm')
   const server: { set: (next: Draft) => void } = { set: () => {} }
+  let inbound: (id: string) => void = () => {}
   function Harness() {
-    const [draft, setDraft] = useState<Draft>({ body: 'AI draft', status: 'ready', error: null })
+    const [draft, setDraft] = useState<Draft>(initial)
+    const [inboundId, setInboundId] = useState('msg-1')
     server.set = setDraft
+    inbound = setInboundId
     return (
       <ReplyForm
         conversationId={CONV_ID}
         conversation={conversation}
         latestDraft={draft}
-        latestInboundMessageId="msg-1"
+        latestInboundMessageId={inboundId}
         mediaUploadEnabled={false}
       />
     )
   }
   renderRoute({ path: '/threads/$id', component: Harness, initialEntries: [`/threads/${CONV_ID}`] })
-  await waitFor(() => expect(screen.getByRole('textbox', { name: '返信本文' })).toHaveValue('AI draft'))
-  return (next: Draft) => act(() => server.set(next))
+  // failed の下書きは入力欄に入らない
+  const filled = initial?.status === 'ready' ? initial.body : ''
+  await waitFor(() => expect(screen.getByRole('textbox', { name: '返信本文' })).toHaveValue(filled))
+  return Object.assign((next: Draft) => act(() => server.set(next)), {
+    newInbound: () => act(() => inbound('msg-2')),
+  })
 }
 
 const discardButton = () => screen.getByRole('button', { name: '破棄' })
@@ -70,6 +85,7 @@ const isOpen = () => document.querySelector('dialog')!.open
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(dismissDraftFn).mockResolvedValue({ ok: true, dismissed: true })
   // jsdom は <dialog> の開閉を実装していない
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true
@@ -95,7 +111,9 @@ describe('下書き破棄の確認', () => {
     fireEvent.click(discardButton())
     await act(async () => fireEvent.click(screen.getByRole('button', { name: '破棄する' })))
 
-    expect(dismissDraftFn).toHaveBeenCalledWith({ data: { conversationId: CONV_ID } })
+    expect(dismissDraftFn).toHaveBeenCalledWith({
+      data: { conversationId: CONV_ID, shown: { draftId: 'd1', status: 'ready', version: '100:5' } },
+    })
     expect(textbox()).toHaveValue('')
     expect(isOpen()).toBe(false)
   })
@@ -123,7 +141,7 @@ describe('下書き破棄の確認', () => {
     const serverSends = await renderForm()
     fireEvent.click(discardButton())
 
-    await serverSends({ body: 'AI draft', status: 'pending', error: null })
+    await serverSends({ ...shownDraft, status: 'pending' })
     expect(isOpen()).toBe(false)
 
     await serverSends({ body: 'newer draft', status: 'ready', error: null })
@@ -154,8 +172,55 @@ describe('下書き破棄の確認', () => {
     fireEvent.change(textbox(), { target: { value: 'edited by me' } })
     fireEvent.click(discardButton())
 
-    await serverSends({ body: 'edited by me', status: 'ready', error: null })
+    await serverSends({ ...shownDraft, body: 'edited by me' })
 
     expect(isOpen()).toBe(true)
+  })
+  it.each([
+    ['ready', 'failed'],
+    ['failed', 'ready'],
+  ] as const)('%s から %s に直接変わったら閉じる', async (from, to) => {
+    const serverSends = await renderForm({ ...shownDraft, status: from })
+    fireEvent.click(discardButton())
+    expect(isOpen()).toBe(true)
+
+    await serverSends({ ...shownDraft, status: to })
+
+    expect(isOpen()).toBe(false)
+  })
+
+  it('新しい受信があったら閉じて、理由を伝え、入力欄にフォーカスを移す', async () => {
+    const serverSends = await renderForm()
+    fireEvent.click(discardButton())
+
+    await serverSends.newInbound()
+
+    expect(isOpen()).toBe(false)
+    expect(screen.getByText('下書きが更新されたため、確認を閉じました。')).toBeInTheDocument()
+    expect(textbox()).toHaveFocus()
+  })
+
+  it('サーバーに新しい下書きがあれば消さずに、読み込んで表示する', async () => {
+    vi.mocked(dismissDraftFn).mockResolvedValue({ ok: true, dismissed: false })
+    const serverSends = await renderForm()
+    fireEvent.click(discardButton())
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '破棄する' })))
+
+    expect(textbox()).toHaveValue('AI draft')
+    expect(screen.getByRole('alert')).toHaveTextContent('破棄しませんでした')
+
+    await serverSends({ ...shownDraft, body: 'newer draft', version: '200:9' })
+    expect(textbox()).toHaveValue('newer draft')
+  })
+
+  it('破棄に失敗したら伝えて、本文を残す', async () => {
+    vi.mocked(dismissDraftFn).mockRejectedValue(new Error('offline'))
+    await renderForm()
+    fireEvent.click(discardButton())
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '破棄する' })))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('下書きを破棄できませんでした')
+    expect(textbox()).toHaveValue('AI draft')
+    expect(textbox()).toBeEnabled()
   })
 })

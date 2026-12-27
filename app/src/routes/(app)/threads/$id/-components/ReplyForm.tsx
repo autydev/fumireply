@@ -57,9 +57,13 @@ export function ReplyForm({
   // #86: 送信の取り消し猶予と、送信中の返信
   const undoable = useUndoableSend()
   const outgoing = useOutboxEntry(conversationId)
+  // #135: 破棄の結果を待つ間
+  const [discarding, setDiscarding] = useState(false)
+  // #135: 確認を自動で閉じた理由を伝える
+  const [notice, setNotice] = useState('')
   const queued = undoable.secondsLeft !== null
   const sending = outgoing?.status === 'sending'
-  const busy = sending || queued
+  const busy = sending || queued || discarding
   const { isQueued } = undoable
   const sendPending = useCallback(
     () => isQueued() || getEntry(conversationId)?.status === 'sending',
@@ -172,12 +176,19 @@ export function ReplyForm({
   const timedOutRef = useRef(false)
   // #85: 再生成を始めた時点で、残す本文のある下書きがあったか
   const regenHadDraftRef = useRef(false)
+  // 次に届く下書きで置き換えてよい本文 (入力欄がこのままなら反映する)
+  const replaceableBodyRef = useRef<string | null>(null)
+  const serverBodyRef = useRef('')
+  useEffect(() => {
+    serverBodyRef.current = latestDraft?.body ?? ''
+  }, [latestDraft?.body])
 
   // Sync latestDraft prop into local state when polling fetches a new value.
   // #85: サーバーの値が変わったときだけ同期する。画面内の状態の変化 (再試行、
   // タイムアウト、生成失敗) で走らせると、読み込み直す前の古い値に巻き戻る。
   useEffect(() => {
-    if (timedOutRef.current) {
+    const timedOut = timedOutRef.current
+    if (timedOut) {
       timedOutRef.current = false
       setError(null)
     }
@@ -202,9 +213,30 @@ export function ReplyForm({
       keepTextRef.current ||
       (latestInboundMessageId !== filledForInboundIdRef.current && sendPending())
     if (keep) {
+      replaceableBodyRef.current = null
       const differs = latestDraft.body !== bodyRef.current
       keepTextRef.current = differs
       setHeldDraft(differs ? { body: latestDraft.body, metricId: latestDraft.metricId } : null)
+      setDraftStatus('ready')
+      resetSave()
+      filledForInboundIdRef.current = latestInboundMessageId
+      return
+    }
+    // #134 / #135: タイムアウトの後に届いた下書きや、破棄しなかった新しい下書き
+    const replaceable = replaceableBodyRef.current
+    if (replaceable !== null) {
+      replaceableBodyRef.current = null
+      if (timedOut && latestDraft.error) {
+        setError(m.reply_draft_regenerate_failed({ message: latestDraft.error }))
+      } else if (latestDraft.body !== replaceable) {
+        if (bodyRef.current === replaceable) {
+          setBody(latestDraft.body)
+          presentDraft(latestDraft.metricId)
+          setInstruction('')
+        } else {
+          setError(m.reply_draft_arrived_not_applied())
+        }
+      }
       setDraftStatus('ready')
       resetSave()
       filledForInboundIdRef.current = latestInboundMessageId
@@ -276,13 +308,20 @@ export function ReplyForm({
   // 自分の編集が自動保存されて本文が届いた場合は、同じ下書きとして扱う。
   const confirmOpen =
     discardTarget !== null &&
+    heldDraft === null &&
     (hasDraft || hasFailed) &&
     discardInboundIdRef.current === latestInboundMessageId &&
     discardTarget.status === latestDraft?.status &&
+    discardTarget.draftId === latestDraft.draftId &&
+    discardTarget.version === latestDraft.version &&
     discardTarget.metricId === latestDraft.metricId &&
     (discardTarget.body === latestDraft.body || latestDraft.body === body)
   useEffect(() => {
-    if (discardTarget !== null && !confirmOpen) setDiscardTarget(null)
+    if (discardTarget === null || confirmOpen) return
+    setDiscardTarget(null)
+    setNotice(m.reply_discard_closed_notice())
+    // 破棄ボタンも消えることがあるので、フォーカスは入力欄へ (#135)
+    textareaRef.current?.focus()
   }, [discardTarget, confirmOpen])
 
   // Surface a server-side failed draft on load / poll refresh (the auto-batch
@@ -299,6 +338,7 @@ export function ReplyForm({
       keepTextRef.current = true
       setHeldDraft({ body: draftBody, metricId })
     } else {
+      replaceableBodyRef.current = null
       setHeldDraft(null)
       setBody(draftBody)
       presentDraft(metricId)
@@ -328,6 +368,8 @@ export function ReplyForm({
           // status='ready' + body unchanged). Keep instruction so the operator
           // can retry without retyping.
           setError(m.reply_draft_regenerate_timeout())
+          // 遅れて届いたら反映する (#134)
+          replaceableBodyRef.current = regenStartBodyRef.current
           setDraftStatus('ready')
         } else {
           // 自動生成と、本文のない下書きの再試行: 失敗として再試行ボタンを出す。
@@ -351,7 +393,11 @@ export function ReplyForm({
     regenStartBodyRef.current = bodyRef.current
     setHeldDraft(null)
     keepTextRef.current = false
-    regenHadDraftRef.current = draftStatusRef.current === 'ready'
+    // #134: 本文が空の ready は、残す下書きがないものとして扱う
+    regenHadDraftRef.current =
+      draftStatusRef.current === 'ready' &&
+      (bodyRef.current.trim() !== '' || serverBodyRef.current.trim() !== '')
+    replaceableBodyRef.current = null
     setIsRegenerating(true)
     isRegeneratingRef.current = true
     timedOutRef.current = false
@@ -591,6 +637,7 @@ export function ReplyForm({
 
     setError(null)
     setNewMessageNotice(false)
+    replaceableBodyRef.current = null
     const data = {
       conversationId,
       body,
@@ -632,18 +679,45 @@ export function ReplyForm({
     textareaRef.current?.focus()
   }
 
-  const discardDraft = () => {
+  // #135: サーバーが破棄したと返してから画面を消す。見ている版が古ければ破棄されない
+  const discardDraft = async () => {
+    const target = discardTarget
     setDiscardTarget(null)
-    resetSave()
-    setBody('')
-    setDraftStatus(null)
+    setDiscarding(true)
     setError(null)
-    filledForInboundIdRef.current = latestInboundMessageId
+    replaceableBodyRef.current = null
     const draftMetricId = metricIdRef.current
-    clearPresented()
-    void dismissDraftFn({
-      data: { conversationId, ...(draftMetricId ? { draftMetricId } : {}) },
-    }).then(() => router.invalidate())
+    try {
+      const result = await dismissDraftFn({
+        data: {
+          conversationId,
+          ...(draftMetricId ? { draftMetricId } : {}),
+          ...(target?.draftId && target.version
+            ? { shown: { draftId: target.draftId, status: target.status, version: target.version } }
+            : {}),
+        },
+      })
+      if (result.dismissed) {
+        keepTextRef.current = false
+        setHeldDraft(null)
+        setNewMessageNotice(false)
+        resetSave()
+        setBody('')
+        setDraftStatus(null)
+        filledForInboundIdRef.current = latestInboundMessageId
+        clearPresented()
+      } else {
+        // 入力欄を触っていなければ、読み込んだ新しい下書きに置き換える
+        replaceableBodyRef.current = bodyRef.current === target?.body ? bodyRef.current : null
+        if (replaceableBodyRef.current === null) filledForInboundIdRef.current = latestInboundMessageId
+        setError(m.reply_discard_outdated())
+      }
+    } catch {
+      setError(m.reply_discard_failed())
+    } finally {
+      setDiscarding(false)
+      await router.invalidate()
+    }
   }
 
   // Cmd+Enter shortcut
@@ -831,7 +905,10 @@ export function ReplyForm({
           <textarea
             ref={textareaRef}
             value={body}
-            onChange={(e) => handleBodyChange(e.target.value)}
+            onChange={(e) => {
+              setNotice('')
+              handleBodyChange(e.target.value)
+            }}
             onKeyDown={handleKeyDown}
             placeholder={m.reply_placeholder()}
             disabled={isWindowClosed || busy}
@@ -957,6 +1034,10 @@ export function ReplyForm({
             {m.reply_sent_new_message()}
           </div>
         )}
+        {/* #135: 読み上げのため、領域は常に置いて中身だけ替える */}
+        <div role="status" style={{ padding: notice ? '0 14px 8px' : 0, fontSize: 12, color: 'var(--color-ink-3)' }}>
+          {notice}
+        </div>
 
         {/* #86: 送信の取り消し猶予 */}
         {queued && (
@@ -1068,6 +1149,7 @@ export function ReplyForm({
             <button
               onClick={() => {
                 discardInboundIdRef.current = latestInboundMessageId
+                setNotice('')
                 setDiscardTarget(latestDraft)
               }}
               style={{
@@ -1166,7 +1248,7 @@ export function ReplyForm({
         description={m.reply_discard_confirm_description()}
         confirmLabel={m.reply_discard_confirm_action()}
         cancelLabel={m.common_cancel()}
-        onConfirm={discardDraft}
+        onConfirm={() => void discardDraft()}
         onCancel={() => setDiscardTarget(null)}
       />
     </div>

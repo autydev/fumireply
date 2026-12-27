@@ -150,4 +150,49 @@ describe('ReplyForm の下書き生成失敗', () => {
     expect(screen.getByRole('textbox', { name: '返信本文' })).toHaveValue('previous')
     expect(retryButton()).not.toBeInTheDocument()
   })
+  async function regenerateAndTimeOut(serverSends: (next: Draft) => void, body: string) {
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '再生成' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '実行' })))
+    await serverSends({ body, status: 'pending', error: null })
+    await flush(96_000)
+  }
+  const textbox = () => screen.getByRole('textbox', { name: '返信本文' })
+
+  it('本文が空の ready から再生成してタイムアウトしたら、再試行できる', async () => {
+    const serverSends = await renderForm({ body: '', status: 'ready', error: null })
+    await regenerateAndTimeOut(serverSends, '')
+
+    expect(retryButton()).toBeInTheDocument()
+  })
+
+  it('タイムアウトの後に届いた新しい本文を反映する', async () => {
+    const serverSends = await renderForm({ body: 'previous', status: 'ready', error: null })
+    await regenerateAndTimeOut(serverSends, 'previous')
+
+    await serverSends({ body: 'regenerated', status: 'ready', error: null })
+
+    expect(textbox()).toHaveValue('regenerated')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('タイムアウトの後に編集していたら、本文を残して知らせる', async () => {
+    const serverSends = await renderForm({ body: 'previous', status: 'ready', error: null })
+    await regenerateAndTimeOut(serverSends, 'previous')
+    fireEvent.change(textbox(), { target: { value: 'my edit' } })
+
+    await serverSends({ body: 'regenerated', status: 'ready', error: null })
+
+    expect(textbox()).toHaveValue('my edit')
+    expect(screen.getByRole('alert')).toHaveTextContent('編集中の内容を残しました')
+  })
+
+  it('タイムアウトの後に失敗が届いたら、失敗を伝える', async () => {
+    const serverSends = await renderForm({ body: 'previous', status: 'ready', error: null })
+    await regenerateAndTimeOut(serverSends, 'previous')
+
+    await serverSends({ body: 'previous', status: 'ready', error: 'server_error' })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('再生成に失敗しました')
+    expect(textbox()).toHaveValue('previous')
+  })
 })
