@@ -169,14 +169,6 @@ function buildReadTx({
         }
       }
       if (n === 3) {
-        // page price_guide data_as_of: from().innerJoin().where()
-        return {
-          from: vi.fn(() => ({
-            innerJoin: vi.fn(() => ({ where: vi.fn(() => Promise.resolve([])) })),
-          })),
-        }
-      }
-      if (n === 4) {
         // last outbound ts (008): from().where().orderBy().limit()
         return {
           from: vi.fn(() => ({
@@ -188,7 +180,7 @@ function buildReadTx({
           })),
         }
       }
-      if (n === 5) {
+      if (n === 4) {
         return {
           from: vi.fn(() => ({
             where: vi.fn(() => ({
@@ -218,9 +210,9 @@ function buildReadTx({
 
 function buildWriteTx() {
   // Type the arg so .mock.calls[0][0] resolves to a real type instead of `never`.
-  const setMock = vi.fn<(values: Record<string, unknown>) => { where: () => Promise<unknown> }>(
-    () => ({ where: vi.fn().mockResolvedValue({ rowCount: 1 }) }),
-  )
+  const setMock = vi.fn<(values: Record<string, unknown>) => { where: () => unknown }>(() => ({
+    where: vi.fn(() => ({ returning: vi.fn().mockResolvedValue([{ id: 'draft-1' }]) })),
+  }))
   return {
     mockTx: {
       update: vi.fn(() => ({ set: setMock })),

@@ -90,10 +90,9 @@ type ConvoSettings = {
 // Read tx mock for the conversation-scoped flow. Query order:
 //   1. latest inbound text (coalesce)  — from().where().orderBy().limit()
 //   2. settings (leftJoin)             — from().leftJoin().where()
-//   3. page price_guide data_as_of     — from().innerJoin().where()
-//   4. last outbound ts (008)          — from().where().orderBy().limit()
-//   5. unanswered batch                — from().where().orderBy().limit()
-//   6. context history                 — from().where().orderBy().limit()
+//   3. last outbound ts (008)          — from().where().orderBy().limit()
+//   4. unanswered batch                — from().where().orderBy().limit()
+//   5. context history                 — from().where().orderBy().limit()
 function buildReadTx(convoSettings: ConvoSettings) {
   let n = 0
   const limitChain = (rows: unknown) => ({
@@ -111,14 +110,8 @@ function buildReadTx(convoSettings: ConvoSettings) {
             leftJoin: vi.fn(() => ({ where: vi.fn(() => Promise.resolve([convoSettings])) })),
           })),
         }
-      if (n === 3)
-        return {
-          from: vi.fn(() => ({
-            innerJoin: vi.fn(() => ({ where: vi.fn(() => Promise.resolve([])) })),
-          })),
-        }
-      if (n === 4) return limitChain([{ ts: null }])
-      if (n === 5) return limitChain([{ body: 'Hello, do you have this in stock?' }])
+      if (n === 3) return limitChain([{ ts: null }])
+      if (n === 4) return limitChain([{ body: 'Hello, do you have this in stock?' }])
       return limitChain([
         { direction: 'inbound', body: 'Hello, do you have this in stock?', messageType: 'text' },
       ])
@@ -142,7 +135,12 @@ function setupWithTenantMock(convoSettings: ConvoSettings) {
       }
       // Second call: update ai_drafts
       return fn({
-        update: vi.fn(() => ({ set: vi.fn(() => ({ where: vi.fn().mockResolvedValue(undefined) })) })),
+        update: vi.fn(() => ({
+          set: vi.fn(() => ({
+            where: vi.fn(() => ({ returning: vi.fn().mockResolvedValue([{ id: 'draft-1' }]) })),
+          })),
+        })),
+        execute: vi.fn().mockResolvedValue([]),
       })
     },
   )

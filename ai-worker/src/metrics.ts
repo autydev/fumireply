@@ -1,12 +1,14 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { fingerprint, maskText, MASKING_VERSION, promptVersion, sha256 } from '../../shared/metrics'
-import { aiDrafts, draftMetrics } from './db/schema'
+import { draftMetrics } from './db/schema'
 import type { TenantTx } from './db/with-tenant'
 import { BASE_SYSTEM_PROMPT, LANGUAGE_DIRECTIVE } from './prompt'
 
 export interface DraftMetricInput {
   tenantId: string
   conversationId: string
+  /** 本文を書き込んだ下書き */
+  draftId: string
   isRegenerate: boolean
   instruction?: string
   customerName: string | null
@@ -32,18 +34,6 @@ export async function recordDraftMetric(outer: TenantTx, input: DraftMetricInput
   const { tenantId, conversationId } = input
   try {
     await outer.transaction(async (tx) => {
-      const [draft] = await tx
-        .select({ id: aiDrafts.id })
-        .from(aiDrafts)
-        .where(
-          and(
-            eq(aiDrafts.conversationId, conversationId),
-            inArray(aiDrafts.status, ['pending', 'ready']),
-          ),
-        )
-        .limit(1)
-      if (!draft) return
-
       await tx
         .update(draftMetrics)
         .set({ outcome: 'superseded', outcomeAt: new Date() })
@@ -55,7 +45,7 @@ export async function recordDraftMetric(outer: TenantTx, input: DraftMetricInput
         createdAt: sql`clock_timestamp()`,
         tenantId,
         conversationId,
-        draftId: draft.id,
+        draftId: input.draftId,
         triggerType: input.isRegenerate ? 'regenerate' : 'auto',
         model: input.model,
         promptVersion: promptVersion(BASE_SYSTEM_PROMPT, LANGUAGE_DIRECTIVE),
@@ -90,4 +80,7 @@ export async function recordDraftMetric(outer: TenantTx, input: DraftMetricInput
       code: (err as { code?: string }).code,
     })
   }
+  // #127: savepoint の巻き戻し自体が失敗すると外側は中断状態になり、COMMIT はエラーなしで
+  // ロールバックになる。ここで問い合わせて失敗させ、SQS の再試行に回す。
+  await outer.execute(sql`select 1`)
 }

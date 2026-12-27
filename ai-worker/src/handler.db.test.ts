@@ -1,0 +1,127 @@
+// 実際の Postgres で下書き生成を確かめる (#127)。TEST_DATABASE_URL (データベースを作れる
+// ロール) を指定したときだけ実行する。
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import type { SQSEvent } from 'aws-lambda'
+import postgres from 'postgres'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const ADMIN_URL = process.env.TEST_DATABASE_URL
+const MIGRATIONS = path.resolve(__dirname, '../../app/src/server/db/migrations')
+
+const { create } = vi.hoisted(() => ({ create: vi.fn() }))
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: class {
+    messages = { create }
+  },
+}))
+vi.mock('./services/ssm', () => ({ getSsmParameter: vi.fn().mockResolvedValue('key') }))
+vi.mock('./services/sqs', () => ({ enqueueAutoBatchFollowup: vi.fn() }))
+
+const TENANT = 'aaaaaaaa-aaaa-4aaa-9aaa-aaaaaaaaaaaa'
+const PAGE = 'cccccccc-cccc-4ccc-9ccc-cccccccccccc'
+const CONV = 'bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb'
+const MSG = '11111111-1111-4111-9111-111111111111'
+
+describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
+  const name = `worker_test_${Date.now()}`
+  let admin: ReturnType<typeof postgres>
+  let sql: ReturnType<typeof postgres>
+  let handler: typeof import('./handler').handler
+
+  const migrate = async (filter: (file: string) => boolean) => {
+    for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
+      if (filter(file)) await sql.unsafe(readFileSync(path.join(MIGRATIONS, file), 'utf8'))
+    }
+  }
+
+  const run = () =>
+    handler(
+      {
+        Records: [
+          {
+            messageId: 'm',
+            body: JSON.stringify({ jobType: 'draft', conversationId: CONV, triggerMessageId: MSG }),
+            attributes: { ApproximateReceiveCount: '1' },
+          },
+        ],
+      } as unknown as SQSEvent,
+      {} as never,
+      () => {},
+    )
+
+  const draft = async () => (await sql`select status, body from ai_drafts`)[0]
+
+  beforeAll(async () => {
+    admin = postgres(ADMIN_URL!, { max: 1 })
+    await admin.unsafe(`create database ${name}`)
+    const url = new URL(ADMIN_URL!)
+    url.pathname = `/${name}`
+    sql = postgres(url.toString(), { max: 1 })
+    vi.stubEnv('DATABASE_URL', url.toString())
+    vi.stubEnv('DATABASE_URL_SERVICE_ROLE', url.toString())
+    vi.stubEnv('ANTHROPIC_API_KEY_SSM_KEY', '/test')
+    ;({ handler } = await import('./handler'))
+
+    await migrate((f) => f < '0006')
+    await sql`insert into tenants (id, slug, name, plan, status) values (${TENANT}, 't', 'T', 'free', 'active')`
+    await sql`insert into connected_pages (id, tenant_id, page_id, page_name, page_access_token_encrypted, webhook_verify_token_ssm_key, price_guide)
+              values (${PAGE}, ${TENANT}, 'p', 'P', '\\x00', 'k', 'PRICE-MARKER')`
+    await sql`insert into conversations (id, tenant_id, page_id, customer_psid) values (${CONV}, ${TENANT}, ${PAGE}, 'psid')`
+    await sql`insert into messages (id, tenant_id, conversation_id, direction, meta_message_id, body, message_type, timestamp)
+              values (${MSG}, ${TENANT}, ${CONV}, 'inbound', 'mid', 'How much?', 'text', now())`
+  })
+
+  beforeEach(async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    create.mockReset().mockResolvedValue({
+      content: [{ type: 'text', text: 'Draft.' }],
+      model: 'test-model',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+    await sql`delete from ai_drafts`
+    await sql`insert into ai_drafts (tenant_id, conversation_id, message_id, status) values (${TENANT}, ${CONV}, ${MSG}, 'pending')`
+  })
+
+  afterAll(async () => {
+    vi.unstubAllEnvs()
+    await sql?.end()
+    await admin?.unsafe(`drop database if exists ${name} with (force)`)
+    await admin?.end()
+  })
+
+  it('0006 適用前でも下書きを生成し、相場も使う', async () => {
+    await run()
+    expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    expect(JSON.stringify(create.mock.calls[0][0].system)).toContain('PRICE-MARKER')
+  })
+
+  it('0006 適用後は計測行も書く', async () => {
+    await migrate((f) => f >= '0006')
+    await run()
+    expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    const rows = await sql`select d.status from draft_metrics m join ai_drafts d on d.id = m.draft_id`
+    expect(rows).toHaveLength(1)
+  })
+
+  it('計測の書き込みが失敗しても下書きは残る', async () => {
+    await sql`alter table draft_metrics add constraint test_reject check (false) not valid`
+    await run()
+    expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    await sql`alter table draft_metrics drop constraint test_reject`
+  })
+
+  it('生成中に破棄された下書きには計測行を書かない', async () => {
+    await sql`delete from draft_metrics`
+    create.mockImplementation(async () => {
+      await sql`update ai_drafts set status = 'dismissed'`
+      return {
+        content: [{ type: 'text', text: 'Draft.' }],
+        model: 'test-model',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }
+    })
+    await run()
+    expect(await sql`select id from draft_metrics`).toHaveLength(0)
+  })
+})
