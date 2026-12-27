@@ -96,39 +96,66 @@ export function dismissNotice(conversationId: string) {
   if (entry) setEntry(conversationId, { ...entry, noticeDismissed: true })
 }
 
-// 猶予を待っている送信をすぐ送る関数。返信欄が登録する
-const queuedSends = new Set<() => void>()
+// 猶予を待っている送信。返信欄が登録する
+type QueuedSend = { flush: () => void; isQueued: () => boolean }
+const queuedSends = new Set<QueuedSend>()
 
-export function registerQueuedSend(flush: () => void) {
-  queuedSends.add(flush)
+export function registerQueuedSend(send: QueuedSend) {
+  queuedSends.add(send)
   return () => {
-    queuedSends.delete(flush)
+    queuedSends.delete(send)
   }
 }
 
-const sendingCount = () =>
-  Object.values(state.entries).filter((entry) => entry.status === 'sending').length
+export function hasQueuedSend() {
+  return [...queuedSends].some((send) => send.isQueued())
+}
 
-// ログアウトの前に呼ぶ。認証が切れてから送って失敗し、次の利用者の画面に通知が
-// 出ないように、待っている送信を送り切る
-export async function settleSends(timeoutMs = 25_000) {
-  for (const flush of queuedSends) flush()
-  if (sendingCount() === 0) return
-  await new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer)
-      unsubscribe()
-      resolve()
+// ログアウトを押した時点から、返信の結果を追う。認証が切れてから送って失敗し、次の利用者の
+// 画面に通知が出ないように、待っている送信を送り切る。送れなかったときは呼んだ側に知らせる
+export function trackSends() {
+  let failed = false
+  let onChange = () => {}
+  const waiting = new Set<string>()
+  // 返信欄が結果を取り出す前 (記録された直後) に見る
+  const check = () => {
+    for (const [id, entry] of Object.entries(state.entries)) {
+      if (entry.status === 'sending') waiting.add(id)
     }
-    const timer = setTimeout(done, timeoutMs)
-    const unsubscribe = subscribe(() => {
-      if (sendingCount() === 0) done()
+    for (const id of waiting) {
+      const status = getEntry(id)?.status
+      if (status === 'sending') continue
+      waiting.delete(id)
+      if (status !== undefined && status !== 'sent') failed = true
+    }
+    onChange()
+  }
+  const stop = subscribe(check)
+  check()
+
+  const settle = (timeoutMs = 25_000) => {
+    for (const send of queuedSends) send.flush()
+    return new Promise<'sent' | 'failed' | 'timeout'>((resolve) => {
+      const finish = (result: 'sent' | 'failed' | 'timeout') => {
+        clearTimeout(timer)
+        onChange = () => {}
+        stop()
+        resolve(result)
+      }
+      const timer = setTimeout(() => finish(failed ? 'failed' : 'timeout'), timeoutMs)
+      onChange = () => {
+        if (waiting.size === 0) finish(failed ? 'failed' : 'sent')
+      }
+      onChange()
     })
-  })
+  }
+
+  return { settle, stop }
 }
 
 export function resetOutbox() {
-  update(EMPTY)
+  // 表示中の返信欄の数は残す (この後で返信欄が消えるときに減る)
+  update({ ...EMPTY, watchers: state.watchers })
 }
 
 function watch(conversationId: string, delta: number) {

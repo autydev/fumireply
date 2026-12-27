@@ -28,7 +28,7 @@ import { markDraftPresentedFn } from '~/routes/(app)/threads/$id/-lib/draft-metr
 import { sendReplyFn } from '~/routes/(app)/threads/$id/-lib/send-reply.fn'
 import { createUploadUrlFn } from '~/routes/(app)/threads/$id/-lib/create-upload-url.fn'
 import { getDraftStatusFn } from '~/routes/(app)/threads/$id/-lib/get-draft-status.fn'
-import { getEntry, resetOutbox, settleSends } from '~/routes/(app)/-components/outbox'
+import { getEntry, resetOutbox, trackSends } from '~/routes/(app)/-components/outbox'
 
 const CONV_ID = '00000000-0000-0000-0000-000000000001'
 const conversation: ConversationDetail['conversation'] = {
@@ -553,10 +553,13 @@ describe('返信の送信の取り消し猶予', () => {
     expect(screen.getByText('draft A')).toBeInTheDocument()
 
     await serverSends({
-      draft: { body: 'my reply', status: 'ready', error: null },
+      draft: { body: 'my reply', status: 'ready', error: null, metricId: 'metric-2' },
       inboundId: 'msg-2',
     })
     expect(replaceButton()).not.toBeInTheDocument()
+    expect(markDraftPresentedFn).toHaveBeenLastCalledWith({
+      data: { conversationId: CONV_ID, draftMetricId: 'metric-2' },
+    })
   })
 
   it('タイマーが遅れても、期限を過ぎたら送る', async () => {
@@ -576,13 +579,43 @@ describe('返信の送信の取り消し猶予', () => {
     type('hello')
     fireEvent.click(sendButton())
 
-    let settled = false
-    await act(async () => void settleSends().then(() => (settled = true)))
+    let settled = ''
+    await act(async () => void trackSends().settle().then((result) => (settled = result)))
     expect(sent()).toEqual(['hello'])
-    expect(settled).toBe(false)
+    expect(settled).toBe('')
 
     await finish({ ok: true })
-    expect(settled).toBe(true)
+    expect(settled).toBe('sent')
+  })
+
+  it('返信欄が結果を受け取っても、ログアウト前の送信の失敗が分かる', async () => {
+    const finish = holdSend()
+    await renderForm()
+    type('hello')
+    fireEvent.click(sendButton())
+
+    let settled = ''
+    await act(async () => void trackSends().settle().then((result) => (settled = result)))
+    await finish({ ok: false, error: 'meta_error' })
+
+    expect(settled).toBe('failed')
+    expect(textbox()).toHaveValue('hello')
+  })
+
+  it('生成に失敗した後で保持した下書きを入れたら、再試行を出さず、保存されないと伝える', async () => {
+    const { serverSends } = await holdDraftAndUndo()
+    await serverSends({ draft: { body: '', status: 'pending', error: null }, inboundId: 'msg-2' })
+    await serverSends({
+      draft: { body: '', status: 'failed', error: 'server_error' },
+      inboundId: 'msg-2',
+    })
+
+    fireEvent.click(replaceButton()!)
+
+    expect(textbox()).toHaveValue('draft A')
+    expect(screen.queryByRole('button', { name: '下書きを再生成する' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '破棄' })).not.toBeInTheDocument()
+    expect(screen.getByText('この内容は自動保存されません。')).toBeInTheDocument()
   })
 
   it('画像だけ失敗して離れた後に戻っても、新しい受信を知らせる', async () => {

@@ -1,9 +1,8 @@
-import { createFileRoute, Outlet, Link, useRouter, useLocation, redirect } from '@tanstack/react-router'
+import { createFileRoute, Outlet, Link, useLocation, redirect } from '@tanstack/react-router'
 import { TokenStatusBanner } from './-components/TokenStatusBanner'
-import { resetOutbox, settleSends } from './-components/outbox'
+import { useLogout } from './-components/useLogout'
 import { SendFailureNotice } from './-components/SendFailureNotice'
 import { LanguageToggle } from './-components/LanguageToggle'
-import { logoutFn } from '~/server/fns/logout.fn'
 import { checkConnectedPagesFn } from './onboarding/connect-page/-lib/check-connected-pages.fn'
 import {
   InboxIcon,
@@ -28,6 +27,7 @@ export const Route = createFileRoute('/(app)')({
 
 function AppLayout() {
   const location = useLocation()
+  const { logout, dialog } = useLogout()
   // Thread detail and onboarding are focused full-screen flows on mobile;
   // suppress the global top/bottom chrome so they get the full viewport.
   const hideChrome =
@@ -43,9 +43,9 @@ function AppLayout() {
         overflow: 'hidden',
       }}
     >
-      {!hideChrome && <MobileTopBar />}
+      {!hideChrome && <MobileTopBar onLogout={logout} />}
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden', minHeight: 0 }}>
-        <Sidebar />
+        <Sidebar onLogout={logout} />
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
           <TokenStatusBanner />
           <SendFailureNotice />
@@ -53,6 +53,7 @@ function AppLayout() {
         </div>
       </div>
       {!hideChrome && <MobileBottomNav />}
+      {dialog}
     </div>
   )
 }
@@ -73,16 +74,8 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'settings', label: m.nav_settings, icon: SettingsIcon, href: '/settings' },
 ]
 
-function Sidebar() {
-  const router = useRouter()
+function Sidebar({ onLogout }: { onLogout: () => void }) {
   const location = useLocation()
-
-  async function handleLogout() {
-    await settleSends()
-    resetOutbox()
-    await logoutFn()
-    await router.navigate({ to: '/login', search: { returnTo: undefined, error: undefined } })
-  }
 
   return (
     <div
@@ -203,7 +196,7 @@ function Sidebar() {
           <LanguageToggle />
         </div>
         <button
-          onClick={handleLogout}
+          onClick={onLogout}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -235,15 +228,7 @@ function Sidebar() {
   )
 }
 
-function MobileTopBar() {
-  const router = useRouter()
-
-  async function handleLogout() {
-    await settleSends()
-    resetOutbox()
-    await logoutFn()
-    await router.navigate({ to: '/login', search: { returnTo: undefined, error: undefined } })
-  }
+function MobileTopBar({ onLogout }: { onLogout: () => void }) {
 
   return (
     <header
@@ -280,7 +265,7 @@ function MobileTopBar() {
       <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
         <LanguageToggle />
         <button
-          onClick={handleLogout}
+          onClick={onLogout}
           aria-label={m.nav_logout()}
           style={{
             display: 'flex',

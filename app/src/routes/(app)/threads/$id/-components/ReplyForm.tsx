@@ -66,8 +66,8 @@ export function ReplyForm({
   const queued = undoable.secondsLeft !== null
   const sending = outgoing?.status === 'sending'
   const busy = sending || queued || discarding
-  useEffect(() => registerQueuedSend(undoable.flush), [undoable.flush])
-  const { isQueued } = undoable
+  const { isQueued, flush: flushQueued } = undoable
+  useEffect(() => registerQueuedSend({ flush: flushQueued, isQueued }), [flushQueued, isQueued])
   const sendPending = useCallback(
     () => isQueued() || getEntry(conversationId)?.status === 'sending',
     [conversationId, isQueued],
@@ -85,6 +85,8 @@ export function ReplyForm({
     null,
   )
   const [newMessageNotice, setNewMessageNotice] = useState(false)
+  // 下書きがない (または生成に失敗した) 状態で入れた内容は、自動保存できない
+  const [appliedLocally, setAppliedLocally] = useState(false)
   // 入力欄の内容を残している間は true。この間の下書きは、反映せず保持する
   const keepTextRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
@@ -721,6 +723,11 @@ export function ReplyForm({
     presentDraft(draft.metricId)
     resetSave()
     setError(null)
+    if (draftStatusRef.current !== 'ready') {
+      setAppliedLocally(true)
+      // 失敗した下書きへの再試行や破棄を、入れた内容の上に出さない
+      if (draftStatusRef.current === 'failed') setDraftStatus(null)
+    }
     textareaRef.current?.focus()
   }
 
@@ -1155,6 +1162,15 @@ export function ReplyForm({
               {m.reply_send_undo_hint()}
             </span>
           </div>
+        )}
+
+        {appliedLocally && !hasDraft && body.trim() !== '' && (
+          <p
+            role="status"
+            style={{ margin: '0 14px 8px', fontSize: 12, color: 'var(--color-ink-3)' }}
+          >
+            {m.reply_held_applied_not_saved()}
+          </p>
         )}
 
         {/* Error message */}
