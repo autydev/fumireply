@@ -1,6 +1,6 @@
 import type { SQSEvent, SQSHandler, SQSRecord } from 'aws-lambda'
 import Anthropic from '@anthropic-ai/sdk'
-import { and, asc, desc, eq, gt, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { dbAdmin } from './db/client'
 import { withTenant } from './db/with-tenant'
@@ -61,6 +61,10 @@ interface HistoryItem {
   body: string
   messageType: string
 }
+
+// #85: 再生成に失敗しても、前の本文があれば見せ続ける (005)。本文がない下書き (生成に
+// 失敗した行の再試行) は failed に戻して、画面に失敗を出せるようにする。
+const keepBodyVisibleStatus = sql`case when coalesce(${aiDrafts.body}, '') = '' then 'failed' else 'ready' end`
 
 type AiDraftUpdate =
   | {
@@ -175,16 +179,24 @@ async function processDraftJob(input: {
     const update: AiDraftUpdate = isRegenerate
       ? { status: 'ready', error: 'internal_error' }
       : { status: 'failed', error: 'internal_error' }
+    let terminalStatus: string | undefined
     await withTenant(tenantId, async (tx) => {
-      await tx
+      const [row] = await tx
         .update(aiDrafts)
-        .set({ ...update, latencyMs: null, updatedAt: new Date() })
+        .set({
+          ...update,
+          ...(isRegenerate ? { status: keepBodyVisibleStatus } : {}),
+          latencyMs: null,
+          updatedAt: new Date(),
+        })
         .where(
           and(
             eq(aiDrafts.conversationId, conversationId),
             inArray(aiDrafts.status, ['pending', 'ready']),
           ),
         )
+        .returning({ status: aiDrafts.status })
+      terminalStatus = row?.status
     })
     if (isRegenerate) {
       console.info({
@@ -197,7 +209,7 @@ async function processDraftJob(input: {
     console.info({
       event: 'draft_persisted',
       conversationId,
-      status: update.status,
+      status: terminalStatus ?? update.status,
       latencyMs: null,
       ...(isRegenerate ? { triggerType: 'regenerate' as const } : {}),
     })
@@ -517,17 +529,24 @@ async function generateDraft(input: {
   // #116 / #123: 本文と計測行は同じトランザクションで確定する (画面が版の ID を
   // 取りこぼさない)。下書き行を先に更新してロックを取るので、並行ジョブがあっても
   // 「最後に書いた本文」と「最新の版」は一致する。
+  let persistedStatus: string | undefined
   await withTenant(tenantId, async (tx) => {
     const [draft] = await tx
       .update(aiDrafts)
-      .set({ ...update, latencyMs, updatedAt: new Date() })
+      .set({
+        ...update,
+        ...(isRegenerate && !('body' in update) ? { status: keepBodyVisibleStatus } : {}),
+        latencyMs,
+        updatedAt: new Date(),
+      })
       .where(
         and(
           eq(aiDrafts.conversationId, conversationId),
           inArray(aiDrafts.status, ['pending', 'ready']),
         ),
       )
-      .returning({ id: aiDrafts.id })
+      .returning({ id: aiDrafts.id, status: aiDrafts.status })
+    persistedStatus = draft?.status
 
     // #127: 生成中に破棄などで下書きがなくなった場合は、本文がどこにも出ないので記録しない。
     if (draft && update.status === 'ready' && 'body' in update) {
@@ -571,7 +590,7 @@ async function generateDraft(input: {
   console.info({
     event: 'draft_persisted',
     conversationId,
-    status: update.status,
+    status: persistedStatus ?? update.status,
     latencyMs,
     ...(isRegenerate ? { triggerType: 'regenerate' as const } : {}),
   })

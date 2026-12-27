@@ -131,16 +131,27 @@ export function ReplyForm({
     draftStatusRef.current = draftStatus
   }, [draftStatus])
 
+  // #85: タイムアウトを伝えた下書き。サーバー側に変化があれば、その表示は消す。
+  const timedOutRef = useRef(false)
+  // #85: 再生成を始めた時点で、残す本文のある下書きがあったか
+  const regenHadDraftRef = useRef(false)
+
   // Sync latestDraft prop into local state when polling fetches a new value.
+  // #85: サーバーの値が変わったときだけ同期する。画面内の状態の変化 (再試行、
+  // タイムアウト、生成失敗) で走らせると、読み込み直す前の古い値に巻き戻る。
   useEffect(() => {
+    if (timedOutRef.current) {
+      timedOutRef.current = false
+      setError(null)
+    }
     if (!latestDraft) {
-      if (draftStatus !== null) setDraftStatus(null)
+      setDraftStatus(null)
       // No active draft to save to — any leftover badge is moot (#84).
       resetSave()
       return
     }
     if (latestDraft.status !== 'ready') {
-      if (latestDraft.status !== draftStatus) setDraftStatus(latestDraft.status)
+      setDraftStatus(latestDraft.status)
       // Draft left 'ready' (pending/failed) — the autosave target is gone, so
       // drop the badge instead of leaving a stale/dead one behind (#84).
       resetSave()
@@ -156,7 +167,14 @@ export function ReplyForm({
     // assert "保存済み" over a draft it never applied to (#84 badge staleness).
     resetSave()
     filledForInboundIdRef.current = latestInboundMessageId
-  }, [latestDraft, latestInboundMessageId, draftStatus, resetSave, presentDraft])
+  }, [
+    latestDraft?.status,
+    latestDraft?.body,
+    latestDraft?.metricId,
+    latestInboundMessageId,
+    resetSave,
+    presentDraft,
+  ])
 
   // #116: 👍👎 を下書きの版に保存する (#87)
   const handleFeedback = (value: 'up' | 'down') => {
@@ -209,19 +227,23 @@ export function ReplyForm({
 
   // 005: handle regenerate failure / timeout from DraftBanner.
   const handleRegenerateError = useCallback(
-    (reason: 'timeout' | 'regenerate_failed', message?: string) => {
+    (reason: 'timeout' | 'generate_failed' | 'regenerate_failed', message?: string) => {
       const wasRegenerating = isRegeneratingRef.current
       setIsRegenerating(false)
       isRegeneratingRef.current = false
-      if (reason === 'timeout') {
-        if (wasRegenerating) {
+      if (reason === 'generate_failed') {
+        setError(m.reply_draft_generate_failed())
+        setDraftStatus('failed')
+      } else if (reason === 'timeout') {
+        timedOutRef.current = true
+        if (wasRegenerating && regenHadDraftRef.current) {
           // 005: regen timeout keeps the previous body visible (worker leaves
           // status='ready' + body unchanged). Keep instruction so the operator
           // can retry without retyping.
           setError(m.reply_draft_regenerate_timeout())
           setDraftStatus('ready')
         } else {
-          // Auto-batch generation timed out — expose the failure + retry button.
+          // 自動生成と、本文のない下書きの再試行: 失敗として再試行ボタンを出す。
           setError(m.reply_draft_generate_timeout())
           setDraftStatus('failed')
         }
@@ -240,8 +262,10 @@ export function ReplyForm({
     // clobber the freshly generated draft (#84 cross-draft write).
     resetSave()
     regenStartBodyRef.current = bodyRef.current
+    regenHadDraftRef.current = draftStatusRef.current === 'ready'
     setIsRegenerating(true)
     isRegeneratingRef.current = true
+    timedOutRef.current = false
     setError(null)
     try {
       const result = await regenerateDraftFn({
@@ -724,6 +748,29 @@ export function ReplyForm({
             }}
           >
             {error}
+          </div>
+        )}
+
+        {/* #85: 失敗した下書きは 1 クリックで再試行できる (指示を付けるなら下の再生成) */}
+        {hasFailed && (
+          <div style={{ padding: '0 14px 6px' }}>
+            <button
+              type="button"
+              onClick={() => void handleRegenerateClick()}
+              disabled={isRegenerating}
+              style={{
+                padding: '5px 10px',
+                borderRadius: 6,
+                fontSize: 12,
+                fontWeight: 600,
+                color: 'white',
+                background: 'var(--color-primary)',
+                border: 'none',
+                cursor: isRegenerating ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {m.reply_draft_retry()}
+            </button>
           </div>
         )}
 

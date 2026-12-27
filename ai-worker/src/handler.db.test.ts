@@ -18,6 +18,8 @@ vi.mock('@anthropic-ai/sdk', () => ({
 vi.mock('./services/ssm', () => ({ getSsmParameter: vi.fn().mockResolvedValue('key') }))
 vi.mock('./services/sqs', () => ({ enqueueAutoBatchFollowup: vi.fn() }))
 
+import { getSsmParameter } from './services/ssm'
+
 const TENANT = 'aaaaaaaa-aaaa-4aaa-9aaa-aaaaaaaaaaaa'
 const PAGE = 'cccccccc-cccc-4ccc-9ccc-cccccccccccc'
 const CONV = 'bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb'
@@ -124,6 +126,38 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
     await run()
     expect(await sql`select id from draft_metrics`).toHaveLength(0)
   })
+  // #85
+  it('再生成の失敗: 本文があれば ready のまま残し、なければ failed にする', async () => {
+    const regenerate = (receiveCount = 1) =>
+      handler(
+        {
+          Records: [
+            {
+              messageId: 'm',
+              body: JSON.stringify({ jobType: 'draft', conversationId: CONV, triggerType: 'regenerate' }),
+              attributes: { ApproximateReceiveCount: String(receiveCount) },
+            },
+          ],
+        } as unknown as SQSEvent,
+        {} as never,
+        () => {},
+      )
+    create.mockRejectedValue(Object.assign(new Error('bad'), { status: 400 }))
+
+    await regenerate()
+    expect(await draft()).toEqual({ status: 'failed', body: null })
+
+    // 外側の catch (最後の配信での想定外のエラー) でも同じ
+    vi.mocked(getSsmParameter).mockRejectedValueOnce(new Error('ssm'))
+    await sql`update ai_drafts set status = 'pending'`
+    await regenerate(3)
+    expect(await draft()).toEqual({ status: 'failed', body: null })
+
+    await sql`update ai_drafts set status = 'pending', body = 'previous'`
+    await regenerate()
+    expect(await draft()).toEqual({ status: 'ready', body: 'previous' })
+  })
+
   // 外部 (Messenger アプリなど) から返信済みの場合。以降のテストに影響するので最後に置く
   it('返信対象がなく破棄するときは、failed の下書きも含めてハッシュを消す', async () => {
     await sql`delete from draft_metrics`
