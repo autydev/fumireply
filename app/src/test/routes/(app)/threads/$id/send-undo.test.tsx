@@ -23,6 +23,8 @@ vi.mock('~/routes/(app)/threads/$id/-lib/draft-metric.fn', () => ({
   rateDraftFn: vi.fn(),
 }))
 
+import { saveDraftBodyFn } from '~/routes/(app)/threads/$id/-lib/save-draft-body.fn'
+import { markDraftPresentedFn } from '~/routes/(app)/threads/$id/-lib/draft-metric.fn'
 import { sendReplyFn } from '~/routes/(app)/threads/$id/-lib/send-reply.fn'
 import { createUploadUrlFn } from '~/routes/(app)/threads/$id/-lib/create-upload-url.fn'
 import { getDraftStatusFn } from '~/routes/(app)/threads/$id/-lib/get-draft-status.fn'
@@ -50,15 +52,18 @@ async function flush(ms = 0) {
 }
 
 type Draft = ConversationDetail['latest_draft']
+type Server = { draft: Draft; inboundId: string }
 
 // leave() は別の会話や画面に移って ReplyForm が消える操作、back() は戻る操作
 async function renderForm({ draft = null as Draft, media = false } = {}) {
   const { ReplyForm } = await import('~/routes/(app)/threads/$id/-components/ReplyForm')
   const { SendFailureNotice } = await import('~/routes/(app)/-components/SendFailureNotice')
-  const screenControl = { show: (_shown: boolean) => {} }
+  const screenControl = { show: (_shown: boolean) => {}, send: (_next: Server) => {} }
   function Harness() {
     const [shown, setShown] = useState(true)
+    const [server, setServer] = useState<Server>({ draft, inboundId: 'msg-1' })
     screenControl.show = setShown
+    screenControl.send = setServer
     return (
       <>
         <SendFailureNotice />
@@ -66,8 +71,8 @@ async function renderForm({ draft = null as Draft, media = false } = {}) {
           <ReplyForm
             conversationId={CONV_ID}
             conversation={conversation}
-            latestDraft={draft}
-            latestInboundMessageId="msg-1"
+            latestDraft={server.draft}
+            latestInboundMessageId={server.inboundId}
             mediaUploadEnabled={media}
           />
         )}
@@ -79,6 +84,7 @@ async function renderForm({ draft = null as Draft, media = false } = {}) {
   return {
     leave: () => act(async () => screenControl.show(false)),
     back: () => act(async () => screenControl.show(true)),
+    serverSends: (next: Server) => act(async () => screenControl.send(next)),
   }
 }
 
@@ -259,17 +265,19 @@ describe('返信の送信の取り消し猶予', () => {
 
   it('離れている間に送信が終わって戻っても、古い下書きは残らない', async () => {
     const { leave, back } = await renderForm({
-      draft: { body: 'AI draft', status: 'ready', error: null },
+      draft: { body: 'AI draft', status: 'ready', error: null, metricId: CONV_ID },
     })
     type('edited')
     fireEvent.click(sendButton())
     await leave()
     await flush()
 
+    vi.mocked(markDraftPresentedFn).mockClear()
     await back()
     await flush()
 
     expect(textbox()).toHaveValue('')
+    expect(markDraftPresentedFn).not.toHaveBeenCalled()
   })
 
   it('離れた後に失敗した本文は、戻ると入力欄に復元する', async () => {
@@ -329,7 +337,13 @@ describe('返信の送信の取り消し猶予', () => {
     fireEvent.click(undoButton()!)
     await flush()
     expect(textbox()).toHaveValue('my reply')
-    expect(screen.getByRole('alert')).toHaveTextContent('新しい下書きが届きました')
+    // 編集しても、サーバーの新しい下書きは上書きしない
+    type('my reply, fixed')
+    await flush(5_000)
+    expect(saveDraftBodyFn).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '入力欄を置き換える' }))
+    expect(textbox()).toHaveValue('newer draft')
   })
 
   it('猶予が終わって送れたら、入力欄にフォーカスを戻す', async () => {
@@ -351,5 +365,67 @@ describe('返信の送信の取り消し猶予', () => {
     await flush(6_000)
 
     expect(sent()).toEqual(['hello again'])
+  })
+  it('猶予中に新しい受信と下書きが届いて送れたら、新しいメッセージを知らせる', async () => {
+    const { serverSends } = await renderForm()
+    type('hello')
+    fireEvent.click(sendButton())
+
+    await serverSends({
+      draft: { body: 'for the new message', status: 'ready', error: null },
+      inboundId: 'msg-2',
+    })
+    expect(textbox()).toHaveValue('hello')
+    await flush(6_000)
+
+    expect(sent()).toEqual(['hello'])
+    expect(textbox()).toHaveValue('')
+    expect(screen.getByText(/新しいメッセージが届きました/)).toBeInTheDocument()
+    expect(screen.queryByText('新しい下書きが届いています。')).not.toBeInTheDocument()
+  })
+
+  it('テキストだけ失敗したら、画像は戻さない (二重送信しない)', async () => {
+    vi.mocked(sendReplyFn).mockResolvedValue({
+      ok: false,
+      error: 'meta_error',
+      parts: [
+        { kind: 'text', ok: false },
+        { kind: 'image', ok: true },
+      ],
+    } as never)
+    const { leave, back } = await renderForm({ media: true })
+    type('hello')
+    await attachImage()
+    fireEvent.click(sendButton())
+    await leave()
+    await flush()
+    expect(screen.getByRole('alert')).toHaveTextContent('画像は送信済み')
+
+    await back()
+
+    expect(textbox()).toHaveValue('hello')
+    expect(screen.getByRole('alert')).toHaveTextContent('テキストの送信に失敗しました')
+    fireEvent.click(sendButton())
+    await flush(6_000)
+    expect(vi.mocked(sendReplyFn).mock.calls[1][0].data).not.toHaveProperty('attachment')
+  })
+
+  it('失敗の後に戻ったとき、離れている間の新しい下書きも残す', async () => {
+    vi.mocked(sendReplyFn).mockResolvedValue({ ok: false, error: 'meta_error' } as never)
+    const { leave, back, serverSends } = await renderForm()
+    type('unsent reply')
+    fireEvent.click(sendButton())
+    await leave()
+    await flush()
+
+    await serverSends({
+      draft: { body: 'newer draft', status: 'ready', error: null },
+      inboundId: 'msg-2',
+    })
+    await back()
+
+    expect(textbox()).toHaveValue('unsent reply')
+    fireEvent.click(screen.getByRole('button', { name: '入力欄を置き換える' }))
+    expect(textbox()).toHaveValue('newer draft')
   })
 })

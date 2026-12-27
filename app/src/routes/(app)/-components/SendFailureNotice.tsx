@@ -24,7 +24,9 @@ export function SendFailureNotice() {
       <span style={{ flex: 1 }}>
         {failure.status === 'partial'
           ? m.send_partial_notice({ name: failure.customerName })
-          : m.send_failed_notice({ name: failure.customerName })}
+          : failure.status === 'text_failed'
+            ? m.send_text_failed_notice({ name: failure.customerName })
+            : m.send_failed_notice({ name: failure.customerName })}
       </span>
       <Link
         to="/threads/$id"

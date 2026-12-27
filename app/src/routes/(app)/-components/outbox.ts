@@ -9,6 +9,8 @@ export type OutgoingReply = {
   body: string
   // 押した時点の下書きの本文 (読み込み直す前の古い下書きを見分ける)
   draftBody: string
+  // 押した時点の最後の受信
+  inboundId: string | null
   attachment: {
     file: File
     contentType: (typeof ALLOWED_IMAGE_TYPES)[number]
@@ -18,8 +20,8 @@ export type OutgoingReply = {
 
 export type SendOutcome =
   | { status: 'sent' }
-  // partial: テキストは送れて、画像が送れなかった
-  | { status: 'failed' | 'partial'; message: string }
+  // partial: テキストは送れて画像が失敗。text_failed: 画像は送れてテキストが失敗
+  | { status: 'failed' | 'partial' | 'text_failed'; message: string }
 
 export type OutboxEntry = OutgoingReply & { noticeDismissed?: boolean } & (
     | { status: 'sending' }
@@ -65,9 +67,19 @@ export function beginSend(reply: OutgoingReply) {
   setEntry(reply.conversationId, { ...reply, status: 'sending' })
 }
 
+// 成功の記録は、戻った返信欄が古い下書きを消すためのもの。読み込み済みの画面の
+// データが残る間 (ルーターの既定で 30 分) だけ持つ
+const SENT_TTL_MS = 30 * 60_000
+
 export function finishSend(conversationId: string, outcome: SendOutcome) {
   const entry = getEntry(conversationId)
-  if (entry) setEntry(conversationId, { ...entry, ...outcome })
+  if (!entry) return
+  const finished = { ...entry, ...outcome }
+  setEntry(conversationId, finished)
+  if (outcome.status !== 'sent') return
+  setTimeout(() => {
+    if (getEntry(conversationId) === finished) setEntry(conversationId, undefined)
+  }, SENT_TTL_MS)
 }
 
 // 送信が終わっていれば、結果を取り出して消す
@@ -120,7 +132,8 @@ export function useOutboxEntry(conversationId: string) {
 export function useUnwatchedFailures() {
   const { entries, watchers } = useOutbox()
   return Object.values(entries).flatMap((entry) =>
-    (entry.status === 'failed' || entry.status === 'partial') &&
+    entry.status !== 'sending' &&
+    entry.status !== 'sent' &&
     !entry.noticeDismissed &&
     !watchers[entry.conversationId]
       ? [entry]

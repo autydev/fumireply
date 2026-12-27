@@ -72,6 +72,12 @@ export function ReplyForm({
     return latestDraft?.status === 'ready' ? (latestDraft.body ?? '') : ''
   })
   const [draftStatus, setDraftStatus] = useState(latestDraft?.status ?? null)
+  // #86: 入力欄の内容を残すために、まだ反映していない下書き。ある間は自動保存しない
+  // (サーバーの新しい下書きを、入力欄の内容で上書きしない)
+  const [heldDraft, setHeldDraft] = useState<{ body: string; metricId?: string | null } | null>(
+    null,
+  )
+  const [newMessageNotice, setNewMessageNotice] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // 010: 添付 (画像) 状態
   const [attachment, setAttachment] = useState<Attachment | null>(null)
@@ -147,7 +153,10 @@ export function ReplyForm({
 
   // #116: 初期表示で下書きが入っている場合
   useEffect(() => {
-    if (latestDraft?.status === 'ready' && latestDraft.body && !sendPending()) {
+    const entry = getEntry(conversationId)
+    // 送信中・送信済みの返信がある間の下書きは、読み込み直す前の古いもの
+    const stale = entry?.status === 'sending' || entry?.status === 'sent'
+    if (latestDraft?.status === 'ready' && latestDraft.body && !stale) {
       presentDraft(latestDraft.metricId)
     }
     // 初回のみ。以降の差し替えは下の同期処理と handleDraftReady が扱う。
@@ -172,21 +181,28 @@ export function ReplyForm({
     }
     if (!latestDraft) {
       setDraftStatus(null)
+      setHeldDraft(null)
       // No active draft to save to — any leftover badge is moot (#84).
       resetSave()
       return
     }
     if (latestDraft.status !== 'ready') {
       setDraftStatus(latestDraft.status)
+      setHeldDraft(null)
       // Draft left 'ready' (pending/failed) — the autosave target is gone, so
       // drop the badge instead of leaving a stale/dead one behind (#84).
       resetSave()
       return
     }
-    // 送信する内容を、届いた下書きで置き換えない
-    if (sendPending()) return
     if (latestInboundMessageId === filledForInboundIdRef.current) return
     setDraftStatus('ready')
+    // 送信する内容を、届いた下書きで置き換えない
+    if (sendPending() && latestDraft.body !== bodyRef.current) {
+      setHeldDraft({ body: latestDraft.body, metricId: latestDraft.metricId })
+      resetSave()
+      filledForInboundIdRef.current = latestInboundMessageId
+      return
+    }
     if (!bodyRef.current.trim()) {
       setBody(latestDraft.body)
       presentDraft(latestDraft.metricId)
@@ -271,8 +287,9 @@ export function ReplyForm({
 
   const handleDraftReady = useCallback((draftBody: string, metricId?: string) => {
     if (sendPending()) {
-      setError(m.reply_draft_arrived_while_sending())
+      setHeldDraft({ body: draftBody, metricId })
     } else {
+      setHeldDraft(null)
       setBody(draftBody)
       presentDraft(metricId)
     }
@@ -322,6 +339,7 @@ export function ReplyForm({
     // clobber the freshly generated draft (#84 cross-draft write).
     resetSave()
     regenStartBodyRef.current = bodyRef.current
+    setHeldDraft(null)
     regenHadDraftRef.current = draftStatusRef.current === 'ready'
     setIsRegenerating(true)
     isRegeneratingRef.current = true
@@ -357,6 +375,8 @@ export function ReplyForm({
 
   const handleBodyChange = (val: string) => {
     setBody(val)
+    setNewMessageNotice(false)
+    if (heldDraft) return
     // Nothing to persist without an active draft — the badge only renders inside
     // the ready-draft header anyway.
     if (draftStatusRef.current !== 'ready') return
@@ -482,10 +502,14 @@ export function ReplyForm({
           meta_error: m.reply_error_meta_failed(),
           validation_failed: m.reply_error_validation_failed(),
         }
+        const textFailed = result.parts?.some((p) => p.kind === 'text' && !p.ok) ?? false
+        const imageSent = result.parts?.some((p) => p.kind === 'image' && p.ok) ?? false
         outcome =
           textSent && imageFailed
             ? { status: 'partial', message: m.thread_attach_partial_failure() }
-            : {
+            : textFailed && imageSent
+              ? { status: 'text_failed', message: m.thread_attach_text_failure() }
+              : {
                 status: 'failed',
                 message:
                   result.details === 'unrestored_placeholder'
@@ -510,10 +534,13 @@ export function ReplyForm({
       resetSave()
       setBody('')
       setDraftStatus(null)
+      setHeldDraft(null)
     }
     if (result.status === 'sent') {
       // 読み込み直す前の古い下書きが入っている場合も消す。別の内容なら残す
       if (bodyRef.current === result.body || bodyRef.current === result.draftBody) clearText()
+      // 送信で、その受信向けの下書きが消えることがあるので知らせる
+      setNewMessageNotice(result.inboundId !== latestInboundMessageId)
       setError(null)
       setFeedback(null)
       clearAttachment()
@@ -521,9 +548,19 @@ export function ReplyForm({
     }
     setError(result.message)
     // 010: 部分失敗では、テキストは二重送信を防ぐため消し、画像だけ再送できるようにする
-    if (result.status === 'partial') clearText()
-    else if (result.body) setBody(result.body)
-    if (result.attachment && !attachment) {
+    if (result.status === 'partial') {
+      clearText()
+    } else if (result.body && bodyRef.current !== result.body) {
+      // 離れている間に届いた下書きは、後から選べるように残す
+      if (bodyRef.current && bodyRef.current !== result.draftBody) {
+        setHeldDraft({ body: bodyRef.current, metricId: metricIdRef.current })
+      }
+      setBody(result.body)
+    }
+    if (result.status === 'text_failed') {
+      // 画像は送信済みなので、もう一度送らないように外す
+      clearAttachment()
+    } else if (result.attachment && !attachment) {
       const { file, contentType, s3Key } = result.attachment
       setAttachment({ file, contentType, s3Key, previewUrl: URL.createObjectURL(file) })
       setUploadState('ready')
@@ -538,6 +575,7 @@ export function ReplyForm({
     if (!body.trim() && readyKey === null) return
 
     setError(null)
+    setNewMessageNotice(false)
     const data = {
       conversationId,
       body,
@@ -549,6 +587,7 @@ export function ReplyForm({
       customerName: conversation.customer_name ?? conversation.customer_psid,
       body,
       draftBody: latestDraft?.body ?? '',
+      inboundId: latestInboundMessageId,
       attachment:
         attachment && readyKey !== null
           ? { file: attachment.file, contentType: attachment.contentType, s3Key: readyKey }
@@ -558,6 +597,16 @@ export function ReplyForm({
   }
 
   const handleUndoSend = () => undoable.cancel()
+
+  const applyHeldDraft = (draft: NonNullable<typeof heldDraft>) => {
+    setHeldDraft(null)
+    setBody(draft.body)
+    presentDraft(draft.metricId)
+    setDraftStatus('ready')
+    resetSave()
+    setError(null)
+    textareaRef.current?.focus()
+  }
 
   const discardDraft = () => {
     setDiscardTarget(null)
@@ -847,6 +896,37 @@ export function ReplyForm({
           </div>
         )}
 
+        {/* #86: 入力欄の内容を残して、届いた下書きは選んでから反映する */}
+        {heldDraft && !busy && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              margin: '0 14px 8px',
+              fontSize: 12,
+              color: 'var(--color-ink-3)',
+            }}
+          >
+            <span role="status">{m.reply_held_draft()}</span>
+            <button
+              type="button"
+              onClick={() => applyHeldDraft(heldDraft)}
+              style={{ fontWeight: 600, textDecoration: 'underline', cursor: 'pointer' }}
+            >
+              {m.reply_held_draft_use()}
+            </button>
+          </div>
+        )}
+        {newMessageNotice && (
+          <div
+            role="status"
+            style={{ margin: '0 14px 8px', fontSize: 12, color: 'var(--color-ink-3)' }}
+          >
+            {m.reply_sent_new_message()}
+          </div>
+        )}
+
         {/* #86: 送信の取り消し猶予 */}
         {queued && (
           <div
@@ -953,7 +1033,7 @@ export function ReplyForm({
             borderTop: '1px solid var(--color-line)',
           }}
         >
-          {(hasDraft || hasFailed) && !queued && (
+          {(hasDraft || hasFailed) && !queued && !heldDraft && (
             <button
               onClick={() => {
                 discardInboundIdRef.current = latestInboundMessageId
