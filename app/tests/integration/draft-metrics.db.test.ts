@@ -1,0 +1,110 @@
+// @vitest-environment node
+// 実際の Postgres で計測のハッシュ消去を確かめる (#129)。TEST_DATABASE_URL (データベースを
+// 作れるロール) を指定したときだけ実行する。CI では実行されない。
+//   TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npx vitest run db.test
+
+import { readdirSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import postgres from 'postgres'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+
+const ADMIN_URL = process.env.TEST_DATABASE_URL
+const MIGRATIONS = path.resolve(__dirname, '../../src/server/db/migrations')
+
+const TENANT = 'aaaaaaaa-aaaa-4aaa-9aaa-aaaaaaaaaaaa'
+const PAGE = 'cccccccc-cccc-4ccc-9ccc-cccccccccccc'
+const CONV = 'bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb'
+
+describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
+  const name = `metrics_test_${Date.now()}`
+  let admin: ReturnType<typeof postgres>
+  let sql: ReturnType<typeof postgres>
+  let service: typeof import('~/server/services/draft-metrics')
+
+  beforeAll(async () => {
+    admin = postgres(ADMIN_URL!, { max: 1 })
+    await admin.unsafe(`create database ${name}`)
+    const url = new URL(ADMIN_URL!)
+    url.pathname = `/${name}`
+    sql = postgres(url.toString(), { max: 1 })
+    for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
+      await sql.unsafe(readFileSync(path.join(MIGRATIONS, file), 'utf8'))
+    }
+    for (const [key, value] of Object.entries({
+      DATABASE_URL: url.toString(),
+      DATABASE_URL_SERVICE_ROLE: url.toString(),
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_PUBLISHABLE_KEY: 'test',
+      SUPABASE_SECRET_KEY: 'test',
+      META_APP_ID: 'test',
+      META_APP_SECRET_SSM_KEY: '/test',
+      WEBHOOK_VERIFY_TOKEN_SSM_KEY: '/test',
+      ANTHROPIC_API_KEY_SSM_KEY: '/test',
+      AWS_REGION: 'ap-northeast-1',
+    })) {
+      vi.stubEnv(key, value)
+    }
+    service = await import('~/server/services/draft-metrics')
+
+    await sql`insert into tenants (id, slug, name, plan, status) values (${TENANT}, 't', 'T', 'free', 'active')`
+    await sql`insert into connected_pages (id, tenant_id, page_id, page_name, page_access_token_encrypted, webhook_verify_token_ssm_key)
+              values (${PAGE}, ${TENANT}, 'p', 'P', '\\x00', 'k')`
+    await sql`insert into conversations (id, tenant_id, page_id, customer_psid) values (${CONV}, ${TENANT}, ${PAGE}, 'psid')`
+  })
+
+  afterAll(async () => {
+    vi.unstubAllEnvs()
+    await sql?.end()
+    await admin?.unsafe(`drop database if exists ${name} with (force)`)
+    await admin?.end()
+  })
+
+  async function draft(status: string) {
+    const [row] = await sql`insert into ai_drafts (tenant_id, conversation_id, status)
+                            values (${TENANT}, ${CONV}, ${status}) returning id`
+    return row.id as string
+  }
+
+  async function metric(draftId: string, outcome: string | null) {
+    const [row] = await sql`insert into draft_metrics
+      (tenant_id, conversation_id, draft_id, trigger_type, prompt_version, masking_version, draft_masked, fp_norm, fp_loose, fp_facts, outcome)
+      values (${TENANT}, ${CONV}, ${draftId}, 'auto', 'p', 'm1', 'text', 'n', 'l', 'f', ${outcome}) returning id`
+    return row.id as string
+  }
+
+  const hashed = async () =>
+    (await sql`select id from draft_metrics where fp_norm is not null`).map((r) => r.id).sort()
+
+  it('送れなくなった版のハッシュだけを消す', async () => {
+    const old = await draft('dismissed')
+    await metric(old, 'superseded')
+    await metric(old, null) // 画面に出なかった最新版
+    const next = await draft('ready') // 確定後に始まった生成
+    const open = await metric(next, null)
+
+    await service.clearDeadHashes(TENANT, CONV)
+
+    expect(await hashed()).toEqual([open])
+  })
+
+  it('表示した版の送信を判定してから消す', async () => {
+    await sql`delete from draft_metrics`
+    await sql`delete from ai_drafts`
+    const id = await draft('dismissed')
+    const shown = await metric(id, null)
+    const [msg] = await sql`insert into messages (tenant_id, conversation_id, direction, body, message_type, timestamp)
+      values (${TENANT}, ${CONV}, 'outbound', 'hello', 'text', now()) returning id`
+
+    await service.markSent({
+      tenantId: TENANT,
+      conversationId: CONV,
+      id: shown,
+      messageId: msg.id as string,
+      body: 'hello',
+    })
+    await service.clearDeadHashes(TENANT, CONV)
+
+    const [row] = await sql`select outcome, severity_auto, fp_norm from draft_metrics where id = ${shown}`
+    expect(row).toMatchObject({ outcome: 'sent', severity_auto: 3, fp_norm: null })
+  })
+})

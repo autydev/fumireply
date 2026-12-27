@@ -1,6 +1,7 @@
 // #123: 👍👎 は入力欄に入った下書きの版にだけ付けられる。
 
 import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { useState } from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderRoute } from '~/test/file-route-utils'
 import type { ConversationDetail } from '~/routes/(app)/threads/$id/-lib/get-conversation.fn'
@@ -88,5 +89,62 @@ describe('ReplyForm の下書き評価', () => {
     await renderReplyForm({ body: 'AI draft', status: 'ready', error: null })
 
     expect(screen.queryByRole('button', { name: 'このドラフトは良い' })).not.toBeInTheDocument()
+  })
+  // #129
+  const V1 = '00000000-0000-0000-0000-0000000000a1'
+  const V2 = '00000000-0000-0000-0000-0000000000a2'
+  const draft = (body: string, metricId: string) =>
+    ({ body, status: 'ready', error: null, metricId }) as const
+
+  // 新着メッセージと新しい版が届いた状態に切り替えられる ReplyForm
+  async function renderWithNextDraft(first: ConversationDetail['latest_draft']) {
+    const { ReplyForm } = await import('~/routes/(app)/threads/$id/-components/ReplyForm')
+    function Harness() {
+      const [next, setNext] = useState(false)
+      return (
+        <>
+          <button onClick={() => setNext(true)}>新着</button>
+          <ReplyForm
+            conversationId={CONV_ID}
+            conversation={makeConversation()}
+            latestDraft={next ? draft('second draft', V2) : first}
+            latestInboundMessageId={next ? 'msg-2' : 'msg-1'}
+            mediaUploadEnabled={false}
+          />
+        </>
+      )
+    }
+    renderRoute({
+      path: '/threads/$id',
+      component: Harness,
+      initialEntries: [`/threads/${CONV_ID}`],
+    })
+    return (await screen.findByRole('textbox', { name: '返信本文' })) as HTMLTextAreaElement
+  }
+
+  it('入力中に届いた版は差し込まれず、評価の対象にもならない', async () => {
+    const textbox = await renderWithNextDraft(null)
+    fireEvent.change(textbox, { target: { value: 'typing' } })
+
+    fireEvent.click(screen.getByRole('button', { name: '新着' }))
+
+    expect(textbox.value).toBe('typing')
+    expect(screen.queryByRole('button', { name: 'このドラフトは良い' })).not.toBeInTheDocument()
+  })
+
+  it('版が替わると評価の表示を引き継がない', async () => {
+    const textbox = await renderWithNextDraft(draft('first draft', V1))
+    fireEvent.click(screen.getByRole('button', { name: 'このドラフトは良い' }))
+    fireEvent.change(textbox, { target: { value: '' } })
+
+    fireEvent.click(screen.getByRole('button', { name: '新着' }))
+
+    await waitFor(() => expect(textbox.value).toBe('second draft'))
+    const good = screen.getByRole('button', { name: 'このドラフトは良い' })
+    expect(good).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(good)
+    expect(vi.mocked(rateDraftFn)).toHaveBeenLastCalledWith({
+      data: { conversationId: CONV_ID, draftMetricId: V2, rating: 1 },
+    })
   })
 })

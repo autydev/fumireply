@@ -10,7 +10,7 @@ import { getAttachmentUrl } from '~/server/services/media-url'
 import { SEND_TOTAL_BUDGET_MS } from '~/server/services/media-upload'
 import { maybeEnqueueSummaryJob } from '~/server/services/summary-trigger'
 import { isUniqueViolation, META_MESSAGE_ID_UNIQUE } from '~/server/db/errors'
-import { markDiscarded, markSent } from '~/server/services/draft-metrics'
+import { clearDeadHashes, markDiscarded, markSent } from '~/server/services/draft-metrics'
 import { hasPlaceholder } from '../../../../../../../shared/metrics'
 import {
   TWENTY_FOUR_HOURS_MS,
@@ -189,6 +189,7 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
           body: data.body,
         })
       }
+      await clearDeadHashes(tenantId, data.conversationId)
       await maybeEnqueueSummaryJob(data.conversationId, tenantId)
     }
 
@@ -291,6 +292,8 @@ async function handleAttachmentSend(
     } else if (data.draftMetricId && !data.body) {
       await markDiscarded(tenantId, data.conversationId, data.draftMetricId)
     }
+    // 本文の送信に失敗した場合は消さない (再送で判定する)。
+    if (textMessageId || !data.body) await clearDeadHashes(tenantId, data.conversationId)
     await maybeEnqueueSummaryJob(data.conversationId, tenantId)
   }
 

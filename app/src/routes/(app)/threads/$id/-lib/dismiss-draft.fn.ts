@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { authMiddleware } from '~/server/middleware/auth-middleware'
 import { aiDrafts } from '~/server/db/schema'
 import { withTenant } from '~/server/db/with-tenant'
-import { markDiscarded } from '~/server/services/draft-metrics'
+import { clearDeadHashes, markDiscarded } from '~/server/services/draft-metrics'
 
 const inputSchema = z.object({
   conversationId: z.string().uuid(),
@@ -34,5 +34,6 @@ export const dismissDraftFn = createServerFn({ method: 'POST' })
     if (data.draftMetricId) {
       await markDiscarded(context.user.tenantId, data.conversationId, data.draftMetricId)
     }
+    await clearDeadHashes(context.user.tenantId, data.conversationId)
     return { ok: true as const }
   })

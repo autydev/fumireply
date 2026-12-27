@@ -89,7 +89,7 @@ export interface Fingerprint {
 // 同じ金額・数値の書き方の違いをそろえる。円は「¥1000」「1000円」「JPY 1000」を同じに、
 // 数値は末尾の 0 (10.0) を落とす。「$」はどの通貨か決められないのでそのまま。URL は変えない。
 const AMOUNT =
-  /(https?:\/\/\S+)|(?:¥|\bJPY)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)(?:\s*(円|JPY\b))?/gi
+  /(https?:\/\/\S+)|(?:¥|\bJPY)\s*(\d+(?:\.\d+)?)(?:\s*(?:円|JPY\b))?|(\d+(?:\.\d+)?)(?:\s*(円|JPY\b))?/gi
 
 function canonical(text: string): string {
   const trimZeros = (n: string) => (n.includes('.') ? n.replace(/\.?0+$/, '') : n)
