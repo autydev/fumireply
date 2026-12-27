@@ -194,8 +194,9 @@ export function ReplyForm({
   const showPolicyWarning =
     hoursRemaining !== null && hoursRemaining <= 6 && hoursRemaining > 0
   const hasDraft = draftStatus === 'ready'
-  // #86: 破棄は確認してから
-  const [confirmingDiscard, setConfirmingDiscard] = useState(false)
+  // #86: 破棄は確認してから。確認を出した時点の下書きを覚えておく
+  const [discardTarget, setDiscardTarget] = useState<ConversationDetail['latest_draft'] | null>(null)
+  const discardInboundIdRef = useRef<string | null>(null)
   // 010: 送信可否。テキストも添付も無いときだけ不可 (§7 の M-3 緩和)。
   const hasReadyAttachment = attachment?.s3Key != null && uploadState === 'ready'
   const showAttachButton = mediaUploadEnabled && !isWindowClosed
@@ -206,9 +207,18 @@ export function ReplyForm({
   // Surfaces the error message + keeps the regenerate button available so the
   // operator can retry.
   const hasFailed = draftStatus === 'failed'
+  // 確認中に下書きが別のものに替わったら閉じる (見ていない下書きを破棄しない)。
+  // 自分の編集が自動保存されて本文が届いた場合は、同じ下書きとして扱う。
+  const confirmOpen =
+    discardTarget !== null &&
+    (hasDraft || hasFailed) &&
+    discardInboundIdRef.current === latestInboundMessageId &&
+    discardTarget.status === latestDraft?.status &&
+    discardTarget.metricId === latestDraft.metricId &&
+    (discardTarget.body === latestDraft.body || latestDraft.body === body)
   useEffect(() => {
-    if (!hasDraft && !hasFailed) setConfirmingDiscard(false)
-  }, [hasDraft, hasFailed])
+    if (discardTarget !== null && !confirmOpen) setDiscardTarget(null)
+  }, [discardTarget, confirmOpen])
 
   // Surface a server-side failed draft on load / poll refresh (the auto-batch
   // draft job hit a terminal error). Keyed on status so it does not clobber the
@@ -468,7 +478,7 @@ export function ReplyForm({
   }
 
   const discardDraft = () => {
-    setConfirmingDiscard(false)
+    setDiscardTarget(null)
     resetSave()
     setBody('')
     setDraftStatus(null)
@@ -818,7 +828,10 @@ export function ReplyForm({
         >
           {(hasDraft || hasFailed) && (
             <button
-              onClick={() => setConfirmingDiscard(true)}
+              onClick={() => {
+                discardInboundIdRef.current = latestInboundMessageId
+                setDiscardTarget(latestDraft)
+              }}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -909,15 +922,14 @@ export function ReplyForm({
         </div>
       </div>
 
-      {/* 下書きが別の状態に変わったら閉じる (新しい下書きを知らずに破棄しない) */}
       <ConfirmDialog
-        open={confirmingDiscard && (hasDraft || hasFailed)}
+        open={confirmOpen}
         title={m.reply_discard_confirm_title()}
         description={m.reply_discard_confirm_description()}
         confirmLabel={m.reply_discard_confirm_action()}
         cancelLabel={m.common_cancel()}
         onConfirm={discardDraft}
-        onCancel={() => setConfirmingDiscard(false)}
+        onCancel={() => setDiscardTarget(null)}
       />
     </div>
   )

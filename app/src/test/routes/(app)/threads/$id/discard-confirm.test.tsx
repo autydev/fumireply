@@ -65,6 +65,8 @@ async function renderForm() {
 const discardButton = () => screen.getByRole('button', { name: '破棄' })
 const dialog = () => screen.queryByRole('alertdialog', { name: '下書きを破棄しますか？' })
 const textbox = () => screen.getByRole('textbox', { name: '返信本文' })
+// 中身の有無ではなく、<dialog> 要素が開いているかを見る
+const isOpen = () => document.querySelector('dialog')!.open
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -95,19 +97,23 @@ describe('下書き破棄の確認', () => {
 
     expect(dismissDraftFn).toHaveBeenCalledWith({ data: { conversationId: CONV_ID } })
     expect(textbox()).toHaveValue('')
-    expect(dialog()).not.toBeInTheDocument()
+    expect(isOpen()).toBe(false)
   })
 
   it('キャンセルと Esc では何も消えない', async () => {
     await renderForm()
     fireEvent.click(discardButton())
     fireEvent.click(screen.getByRole('button', { name: 'キャンセル' }))
-    expect(dialog()).not.toBeInTheDocument()
+    expect(isOpen()).toBe(false)
 
     fireEvent.click(discardButton())
-    // Esc: ブラウザが閉じて close イベントを出す (Chromium で確認済みの動き)
-    fireEvent(dialog()!, new Event('close'))
-    expect(dialog()).not.toBeInTheDocument()
+    // Esc: ブラウザが先に閉じてから close イベントを出す
+    act(() => {
+      const element = document.querySelector('dialog')!
+      element.open = false
+      element.dispatchEvent(new Event('close'))
+    })
+    expect(isOpen()).toBe(false)
 
     expect(dismissDraftFn).not.toHaveBeenCalled()
     expect(textbox()).toHaveValue('AI draft')
@@ -118,10 +124,38 @@ describe('下書き破棄の確認', () => {
     fireEvent.click(discardButton())
 
     await serverSends({ body: 'AI draft', status: 'pending', error: null })
-    expect(dialog()).not.toBeInTheDocument()
+    expect(isOpen()).toBe(false)
 
     await serverSends({ body: 'newer draft', status: 'ready', error: null })
-    expect(dialog()).not.toBeInTheDocument()
+    expect(isOpen()).toBe(false)
     expect(dismissDraftFn).not.toHaveBeenCalled()
+  })
+  it('読み込みの合間に新しい版が ready で届いたら閉じる', async () => {
+    const serverSends = await renderForm()
+    fireEvent.click(discardButton())
+
+    await serverSends({ body: 'newer draft', status: 'ready', error: null, metricId: 'm2' })
+
+    expect(isOpen()).toBe(false)
+    expect(dismissDraftFn).not.toHaveBeenCalled()
+  })
+
+  it('版の ID がなくても、本文が別のものに替わったら閉じる', async () => {
+    const serverSends = await renderForm()
+    fireEvent.click(discardButton())
+
+    await serverSends({ body: 'newer draft', status: 'ready', error: null })
+
+    expect(isOpen()).toBe(false)
+  })
+
+  it('自分の編集が自動保存されて本文が届いても、閉じない', async () => {
+    const serverSends = await renderForm()
+    fireEvent.change(textbox(), { target: { value: 'edited by me' } })
+    fireEvent.click(discardButton())
+
+    await serverSends({ body: 'edited by me', status: 'ready', error: null })
+
+    expect(isOpen()).toBe(true)
   })
 })

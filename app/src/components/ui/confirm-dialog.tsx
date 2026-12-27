@@ -50,20 +50,17 @@ export function ConfirmDialog({
         if (open) onCancel()
       }}
     >
-      {open && (
-        <>
-          <h2 id={titleId}>{title}</h2>
-          <p id={descriptionId}>{description}</p>
-          <div className="confirm-dialog__actions">
-            <button ref={cancelRef} type="button" onClick={onCancel}>
-              {cancelLabel}
-            </button>
-            <button type="button" className="confirm-dialog__confirm" onClick={onConfirm}>
-              {confirmLabel}
-            </button>
-          </div>
-        </>
-      )}
+      {/* 中身は常に置く (close() より先に消すと、空のダイアログになる) */}
+      <h2 id={titleId}>{title}</h2>
+      <p id={descriptionId}>{description}</p>
+      <div className="confirm-dialog__actions">
+        <button ref={cancelRef} type="button" onClick={onCancel}>
+          {cancelLabel}
+        </button>
+        <button type="button" className="confirm-dialog__confirm" onClick={onConfirm}>
+          {confirmLabel}
+        </button>
+      </div>
     </dialog>
   )
 }
