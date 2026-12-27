@@ -1,7 +1,9 @@
--- P0 計測の保存スキーマ案 (#113)。未承認。実装時は Drizzle のマイグレーションにする。
+-- P0 計測の保存スキーマ (#113)。承認済み。実装時は Drizzle のマイグレーションにする。
 
 ALTER TABLE ai_drafts ADD COLUMN original_body text;               -- 送信/破棄/置換で NULL に戻す
 ALTER TABLE connected_pages ADD COLUMN price_guide_data_as_of date;
+ALTER TABLE connected_pages ADD COLUMN price_guide_data_as_of_source text
+  CHECK (price_guide_data_as_of_source IN ('operator','updated_at'));
 
 CREATE TABLE draft_metrics (
   id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),  -- 下書きの版の ID
@@ -14,6 +16,8 @@ CREATE TABLE draft_metrics (
   model                  text,
   prompt_version         text NOT NULL,
   price_guide_data_as_of date,
+  price_guide_data_as_of_source text
+                           CHECK (price_guide_data_as_of_source IN ('operator','updated_at')),
   price_guide_hash       text,
   settings_hash          text,
   masking_version        text NOT NULL,
