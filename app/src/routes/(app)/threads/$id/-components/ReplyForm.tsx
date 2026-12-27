@@ -367,7 +367,12 @@ export function ReplyForm({
   // A generation that failed (auto-batch terminal failure or auto timeout).
   // Surfaces the error message + keeps the regenerate button available so the
   // operator can retry.
-  const hasFailed = draftStatus === 'failed'
+  // ただし、手元で入れた内容の上には再試行や破棄を出さない
+  const hasFailed = draftStatus === 'failed' && !(appliedLocally && body.trim() !== '')
+  // 下書きが入力欄と対応する状態に戻ったら、手元だけの内容という扱いをやめる
+  useEffect(() => {
+    if (draftStatus === 'ready' && heldDraft === null) setAppliedLocally(false)
+  }, [draftStatus, heldDraft])
   // 確認中に下書きが別のものに替わったら閉じる (見ていない下書きを破棄しない)。
   // 自分の編集が自動保存されて本文が届いた場合は、同じ下書きとして扱う。
   const confirmOpen =
@@ -683,6 +688,7 @@ export function ReplyForm({
       baseRef.current = null
       setDraftStatus(null)
       setHeldDraft(null)
+      setAppliedLocally(false)
       keepTextRef.current = false
     }
     // 一部でも届いた送信は、下書きを消す。新しい受信向けの下書きも消えることがあるので知らせる
@@ -776,9 +782,9 @@ export function ReplyForm({
     resetSave()
     setError(null)
     if (draftStatusRef.current !== 'ready') {
+      // 後で生成が終わっても、入れた内容を置き換えずに、届いた下書きを保持する
+      keepTextRef.current = true
       setAppliedLocally(true)
-      // 失敗した下書きへの再試行や破棄を、入れた内容の上に出さない
-      if (draftStatusRef.current === 'failed') setDraftStatus(null)
     }
     textareaRef.current?.focus()
   }

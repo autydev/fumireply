@@ -618,6 +618,38 @@ describe('返信の送信の取り消し猶予', () => {
     expect(screen.getByText('この内容は自動保存されません。')).toBeInTheDocument()
   })
 
+  // 生成中に、保持した下書き A を入れた状態
+  async function applyHeldWhilePending() {
+    const form = await holdDraftAndUndo()
+    await form.serverSends({ draft: { body: '', status: 'pending', error: null }, inboundId: 'msg-2' })
+    fireEvent.click(replaceButton()!)
+    return form
+  }
+
+  it('生成中に保持した下書きを入れたら、後で届く下書きは置き換えずに保持する', async () => {
+    vi.mocked(getDraftStatusFn).mockResolvedValue({ status: 'ready', body: 'draft B' } as never)
+    await applyHeldWhilePending()
+    await flush(3_500)
+
+    expect(textbox()).toHaveValue('draft A')
+    fireEvent.click(replaceButton()!)
+    expect(textbox()).toHaveValue('draft B')
+  })
+
+  it('生成中に保持した下書きを入れた後で生成に失敗しても、再試行と破棄を出さない', async () => {
+    vi.mocked(getDraftStatusFn).mockResolvedValue({ status: 'pending' } as never)
+    const { serverSends } = await applyHeldWhilePending()
+    await serverSends({
+      draft: { body: '', status: 'failed', error: 'server_error' },
+      inboundId: 'msg-2',
+    })
+
+    expect(textbox()).toHaveValue('draft A')
+    expect(screen.queryByRole('button', { name: '下書きを再生成する' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '破棄' })).not.toBeInTheDocument()
+    expect(screen.getByText('この内容は自動保存されません。')).toBeInTheDocument()
+  })
+
   it('画像だけ失敗して離れた後に戻っても、新しい受信を知らせる', async () => {
     const finish = holdSend()
     const { leave, back, serverSends } = await renderForm({ media: true })

@@ -1,7 +1,7 @@
 // #138: ログアウトの前に返信を送り切る。待つ間は操作できず、送れなければ勝手に進まない。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 
 const navigate = vi.fn()
 vi.mock('@tanstack/react-router', () => ({ useRouter: () => ({ navigate }) }))
@@ -38,8 +38,11 @@ function Harness() {
   )
 }
 
+// ダイアログが開いていれば、その中のボタンを押す
 async function click(name: string) {
-  await act(async () => fireEvent.click(screen.getByRole('button', { name, hidden: true })))
+  const open = document.querySelector<HTMLDialogElement>('dialog[open]')
+  const scope = name === 'logout' || !open ? screen : within(open)
+  await act(async () => fireEvent.click(scope.getByRole('button', { name, hidden: true })))
 }
 const openDialog = () => document.querySelector('dialog[open]')?.textContent ?? ''
 const flush = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
@@ -144,6 +147,23 @@ describe('ログアウト', () => {
 
     expect(openDialog()).toContain('返信を送信できませんでした')
     expect(logoutFn).not.toHaveBeenCalled()
+  })
+
+  it('ログアウトに失敗したら伝えて、送信の記録を残す。もう一度試せる', async () => {
+    beginSend(reply)
+    finishSend('c1', { status: 'failed', message: 'x' })
+    vi.mocked(logoutFn).mockRejectedValueOnce(new Error('offline'))
+    render(<Harness />)
+    await click('logout')
+
+    expect(openDialog()).toContain('ログアウトできませんでした')
+    expect(navigate).not.toHaveBeenCalled()
+    expect(getEntry('c1')?.status).toBe('failed')
+
+    await click('もう一度試す')
+    expect(logoutFn).toHaveBeenCalledTimes(2)
+    expect(navigate).toHaveBeenCalledTimes(1)
+    expect(getEntry('c1')).toBeUndefined()
   })
 
   it('結果が返らなければ確認し、選べばログアウトする', async () => {

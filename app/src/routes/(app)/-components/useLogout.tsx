@@ -5,7 +5,7 @@ import { logoutFn } from '~/server/fns/logout.fn'
 import { m } from '~/paraglide/messages'
 import { hasQueuedSend, resetOutbox, trackSends } from './outbox'
 
-type Phase = 'idle' | 'confirm' | 'waiting' | 'failed' | 'timeout'
+type Phase = 'idle' | 'confirm' | 'waiting' | 'failed' | 'timeout' | 'error'
 
 // #138: ログアウトの前に返信を送り切る。待つ間は画面を操作できないようにし、
 // 送れなかったときは勝手にログアウトしない
@@ -26,11 +26,13 @@ export function useLogout() {
   const leave = async () => {
     setPhase('waiting')
     try {
-      resetOutbox()
       await logoutFn()
+      // ログアウトできてから消す。失敗したときは、送信の失敗の記録を残す
+      resetOutbox()
       await router.navigate({ to: '/login', search: { returnTo: undefined, error: undefined } })
-    } finally {
       stop()
+    } catch {
+      setPhase('error')
     }
   }
 
@@ -70,6 +72,15 @@ export function useLogout() {
           phase === 'timeout' ? m.logout_timeout_description() : m.logout_failed_description()
         }
         confirmLabel={m.logout_anyway()}
+        cancelLabel={m.logout_back()}
+        onConfirm={() => void leave()}
+        onCancel={stop}
+      />
+      <ConfirmDialog
+        open={phase === 'error'}
+        title={m.logout_error_title()}
+        description={m.logout_error_description()}
+        confirmLabel={m.logout_retry()}
         cancelLabel={m.logout_back()}
         onConfirm={() => void leave()}
         onCancel={stop}
