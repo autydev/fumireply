@@ -28,8 +28,14 @@ vi.mock('./db/client', () => ({
   },
 }))
 
-const { mockRecordDraftMetric } = vi.hoisted(() => ({ mockRecordDraftMetric: vi.fn() }))
-vi.mock('./metrics', () => ({ recordDraftMetric: mockRecordDraftMetric }))
+const { mockRecordDraftMetric, mockClearDeadHashes } = vi.hoisted(() => ({
+  mockRecordDraftMetric: vi.fn(),
+  mockClearDeadHashes: vi.fn(),
+}))
+vi.mock('./metrics', () => ({
+  recordDraftMetric: mockRecordDraftMetric,
+  clearDeadHashes: mockClearDeadHashes,
+}))
 
 vi.mock('./db/with-tenant', () => ({
   withTenant: mockWithTenant,
@@ -424,6 +430,7 @@ describe('handler — no unanswered messages', () => {
     expect(mockWithTenant).toHaveBeenCalledTimes(2) // read + dismiss
     const setCall = writeTx.update.mock.results[0].value.set.mock.calls[0][0]
     expect(setCall.status).toBe('dismissed')
+    expect(mockClearDeadHashes).toHaveBeenCalledWith(writeTx, CONVERSATION_ID)
   })
 })
 

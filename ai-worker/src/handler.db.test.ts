@@ -124,4 +124,23 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
     await run()
     expect(await sql`select id from draft_metrics`).toHaveLength(0)
   })
+  // 外部 (Messenger アプリなど) から返信済みの場合。以降のテストに影響するので最後に置く
+  it('返信対象がなく破棄するときは、failed の下書きも含めてハッシュを消す', async () => {
+    await sql`delete from draft_metrics`
+    await sql`insert into messages (tenant_id, conversation_id, direction, body, message_type, timestamp)
+              values (${TENANT}, ${CONV}, 'outbound', 'replied elsewhere', 'text', now())`
+    const [failed] = await sql`insert into ai_drafts (tenant_id, conversation_id, status)
+                               values (${TENANT}, ${CONV}, 'failed') returning id`
+    const [pending] = await sql`select id from ai_drafts where status = 'pending'`
+    for (const [draftId, outcome] of [[failed.id, null], [pending.id, 'superseded']]) {
+      await sql`insert into draft_metrics (tenant_id, conversation_id, draft_id, trigger_type, prompt_version, masking_version, fp_norm, outcome)
+                values (${TENANT}, ${CONV}, ${draftId}, 'auto', 'p', 'm1', 'n', ${outcome})`
+    }
+
+    await run()
+
+    expect(create).not.toHaveBeenCalled()
+    expect(await sql`select id from ai_drafts where status <> 'dismissed'`).toHaveLength(0)
+    expect(await sql`select id from draft_metrics where fp_norm is not null`).toHaveLength(0)
+  })
 })

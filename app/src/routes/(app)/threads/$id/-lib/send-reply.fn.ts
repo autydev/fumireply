@@ -1,8 +1,8 @@
 import { createServerFn } from '@tanstack/react-start'
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { authMiddleware } from '~/server/middleware/auth-middleware'
-import { aiDrafts, connectedPages, conversations, messages } from '~/server/db/schema'
+import { connectedPages, conversations, messages } from '~/server/db/schema'
 import { withTenant } from '~/server/db/with-tenant'
 import { decryptToken, getMasterKey } from '~/server/services/crypto'
 import { sendMessengerReply } from '~/server/services/messenger'
@@ -10,6 +10,7 @@ import { getAttachmentUrl } from '~/server/services/media-url'
 import { SEND_TOTAL_BUDGET_MS } from '~/server/services/media-upload'
 import { maybeEnqueueSummaryJob } from '~/server/services/summary-trigger'
 import { isUniqueViolation, META_MESSAGE_ID_UNIQUE } from '~/server/db/errors'
+import { consumeDraft } from '~/server/services/consume-draft'
 import { clearDeadHashes, markDiscarded, markSent } from '~/server/services/draft-metrics'
 import { hasPlaceholder } from '../../../../../../../shared/metrics'
 import {
@@ -158,16 +159,8 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
           }
         }
         await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
-        // Consume the active draft: sending a reply answers the pending batch.
-        await tx
-          .update(aiDrafts)
-          .set({ status: 'dismissed', updatedAt: new Date() })
-          .where(
-            and(
-              eq(aiDrafts.conversationId, data.conversationId),
-              inArray(aiDrafts.status, ['pending', 'ready']),
-            ),
-          )
+        // Consume the draft: sending a reply answers the pending batch.
+        await consumeDraft(tx, data.conversationId)
         return {
           ok: true as const,
           message: { id: finalMessageId, body: prep.insertedBody, timestamp: prep.insertedTimestamp.toISOString(), send_status: 'sent' as const },
@@ -275,10 +268,7 @@ async function handleAttachmentSend(
   if (anyOk) {
     await withTenant(tenantId, async (tx) => {
       await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
-      await tx
-        .update(aiDrafts)
-        .set({ status: 'dismissed', updatedAt: new Date() })
-        .where(and(eq(aiDrafts.conversationId, data.conversationId), inArray(aiDrafts.status, ['pending', 'ready'])))
+      await consumeDraft(tx, data.conversationId)
     })
     // #116: 本文を送れたら sent。画像のみの送信は下書きを使っていないので discarded。
     if (data.draftMetricId && textMessageId) {

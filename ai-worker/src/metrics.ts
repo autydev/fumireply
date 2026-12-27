@@ -1,6 +1,6 @@
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { fingerprint, maskText, MASKING_VERSION, promptVersion, sha256 } from '../../shared/metrics'
-import { draftMetrics } from './db/schema'
+import { aiDrafts, draftMetrics } from './db/schema'
 import type { TenantTx } from './db/with-tenant'
 import { BASE_SYSTEM_PROMPT, LANGUAGE_DIRECTIVE } from './prompt'
 
@@ -82,5 +82,38 @@ export async function recordDraftMetric(outer: TenantTx, input: DraftMetricInput
   }
   // #127: savepoint の巻き戻し自体が失敗すると外側は中断状態になり、COMMIT はエラーなしで
   // ロールバックになる。ここで問い合わせて失敗させ、SQS の再試行に回す。
+  await outer.execute(sql`select 1`)
+}
+
+// #129: 返信対象がなく下書きを破棄したときも、送れなくなった版の比較用ハッシュを消す。対象は
+// app の clearDeadHashes と同じ。0006 適用前でも破棄は残るように、savepoint の中で行う。
+export async function clearDeadHashes(outer: TenantTx, conversationId: string): Promise<void> {
+  try {
+    await outer.transaction(async (tx) => {
+      const dismissed = tx
+        .select({ id: aiDrafts.id })
+        .from(aiDrafts)
+        .where(and(eq(aiDrafts.conversationId, conversationId), eq(aiDrafts.status, 'dismissed')))
+      await tx
+        .update(draftMetrics)
+        .set({ fpNorm: null, fpLoose: null, fpFacts: null })
+        .where(
+          and(
+            eq(draftMetrics.conversationId, conversationId),
+            or(
+              eq(draftMetrics.outcome, 'superseded'),
+              and(isNull(draftMetrics.outcome), inArray(draftMetrics.draftId, dismissed)),
+            ),
+          ),
+        )
+    })
+  } catch (err) {
+    console.error({
+      event: 'draft_metric_hash_cleanup_failed',
+      conversationId,
+      error: (err as Error).name,
+      code: (err as { code?: string }).code,
+    })
+  }
   await outer.execute(sql`select 1`)
 }
