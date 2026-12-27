@@ -68,9 +68,18 @@ export function ReplyForm({
   const bodyRef = useRef(body)
   // #116: 入力欄に入っている下書きの版。送信・破棄の計測に使う。
   const metricIdRef = useRef<string | null>(null)
+  // #123: 👍👎 は入力欄に入った版にだけ付ける。表示の出し分け用に state でも持つ。
+  const [presentedMetricId, setPresentedMetricId] = useState<string | null>(null)
+  const clearPresented = useCallback(() => {
+    metricIdRef.current = null
+    setPresentedMetricId(null)
+  }, [])
   const presentDraft = useCallback(
     (metricId: string | null | undefined) => {
+      // 版が替わったら、前の版に付けた評価の表示は引き継がない
+      if (metricIdRef.current !== (metricId ?? null)) setFeedback(null)
       metricIdRef.current = metricId ?? null
+      setPresentedMetricId(metricId ?? null)
       if (!metricId) return
       // 計測の失敗は画面に影響させない
       void Promise.resolve(
@@ -153,7 +162,7 @@ export function ReplyForm({
   const handleFeedback = (value: 'up' | 'down') => {
     const next = feedback === value ? null : value
     setFeedback(next)
-    const draftMetricId = metricIdRef.current ?? latestDraft?.metricId
+    const draftMetricId = metricIdRef.current
     if (!draftMetricId) return
     const rating = next === 'up' ? 1 : next === 'down' ? -1 : null
     void Promise.resolve(
@@ -387,7 +396,7 @@ export function ReplyForm({
         },
       })
       if (result.ok) {
-        metricIdRef.current = null
+        clearPresented()
         resetSave()
         setBody('')
         setDraftStatus(null)
@@ -400,7 +409,7 @@ export function ReplyForm({
         const textSent = result.parts?.some((p) => p.kind === 'text' && p.ok) ?? false
         const imageFailed = result.parts?.some((p) => p.kind === 'image' && !p.ok) ?? false
         if (textSent && imageFailed) {
-          metricIdRef.current = null
+          clearPresented()
           setBody('')
           setDraftStatus(null)
           resetSave()
@@ -414,7 +423,11 @@ export function ReplyForm({
             meta_error: m.reply_error_meta_failed(),
             validation_failed: m.reply_error_validation_failed(),
           }
-          setError(errorMessages[result.error] ?? m.reply_error_generic())
+          setError(
+            result.details === 'unrestored_placeholder'
+              ? m.reply_error_placeholder()
+              : (errorMessages[result.error] ?? m.reply_error_generic()),
+          )
         }
       }
     } catch {
@@ -557,40 +570,44 @@ export function ReplyForm({
                   {m.thread_translate_button()}
                 </a>
               )}
-              <button
-                onClick={() => handleFeedback('up')}
-                aria-label={m.reply_feedback_good()}
-                aria-pressed={feedback === 'up'}
-                style={{
-                  padding: '3px 6px',
-                  borderRadius: 5,
-                  fontSize: 11,
-                  background: feedback === 'up' ? 'var(--color-green-soft)' : 'transparent',
-                  color: feedback === 'up' ? 'var(--color-green-ink)' : 'var(--color-ink-3)',
-                  border: feedback === 'up' ? '1px solid oklch(0.68 0.13 155 / 0.3)' : '1px solid transparent',
-                  cursor: 'pointer',
-                  transition: 'all 120ms',
-                }}
-              >
-                <ThumbUpIcon size={11} />
-              </button>
-              <button
-                onClick={() => handleFeedback('down')}
-                aria-label={m.reply_feedback_bad()}
-                aria-pressed={feedback === 'down'}
-                style={{
-                  padding: '3px 6px',
-                  borderRadius: 5,
-                  fontSize: 11,
-                  background: feedback === 'down' ? 'var(--color-rose-soft)' : 'transparent',
-                  color: feedback === 'down' ? 'var(--color-rose-ink)' : 'var(--color-ink-3)',
-                  border: feedback === 'down' ? '1px solid oklch(0.65 0.18 20 / 0.3)' : '1px solid transparent',
-                  cursor: 'pointer',
-                  transition: 'all 120ms',
-                }}
-              >
-                <ThumbDownIcon size={11} />
-              </button>
+              {presentedMetricId && (
+                <>
+                <button
+                  onClick={() => handleFeedback('up')}
+                  aria-label={m.reply_feedback_good()}
+                  aria-pressed={feedback === 'up'}
+                  style={{
+                    padding: '3px 6px',
+                    borderRadius: 5,
+                    fontSize: 11,
+                    background: feedback === 'up' ? 'var(--color-green-soft)' : 'transparent',
+                    color: feedback === 'up' ? 'var(--color-green-ink)' : 'var(--color-ink-3)',
+                    border: feedback === 'up' ? '1px solid oklch(0.68 0.13 155 / 0.3)' : '1px solid transparent',
+                    cursor: 'pointer',
+                    transition: 'all 120ms',
+                  }}
+                >
+                  <ThumbUpIcon size={11} />
+                </button>
+                <button
+                  onClick={() => handleFeedback('down')}
+                  aria-label={m.reply_feedback_bad()}
+                  aria-pressed={feedback === 'down'}
+                  style={{
+                    padding: '3px 6px',
+                    borderRadius: 5,
+                    fontSize: 11,
+                    background: feedback === 'down' ? 'var(--color-rose-soft)' : 'transparent',
+                    color: feedback === 'down' ? 'var(--color-rose-ink)' : 'var(--color-ink-3)',
+                    border: feedback === 'down' ? '1px solid oklch(0.65 0.18 20 / 0.3)' : '1px solid transparent',
+                    cursor: 'pointer',
+                    transition: 'all 120ms',
+                  }}
+                >
+                  <ThumbDownIcon size={11} />
+                </button>
+                </>
+              )}
             </div>
 
             {/* Auto-save pill — real persistence (#83); error state offers retry
@@ -741,7 +758,7 @@ export function ReplyForm({
                 setError(null)
                 filledForInboundIdRef.current = latestInboundMessageId
                 const draftMetricId = metricIdRef.current
-                metricIdRef.current = null
+                clearPresented()
                 void dismissDraftFn({
                   data: { conversationId, ...(draftMetricId ? { draftMetricId } : {}) },
                 }).then(() => router.invalidate())

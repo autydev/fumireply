@@ -106,3 +106,35 @@ describe('keep-alive handler', () => {
     expect(mockConnectAndPing).toHaveBeenCalledTimes(4)
   })
 })
+
+describe('runMetricsPurge (#123)', () => {
+  const purge = vi.fn<(url: string) => Promise<number>>()
+  const run = async () => {
+    const { runMetricsPurge } = await import('./handler')
+    await runMetricsPurge({ getSsmParam: mockGetSsmParam, publishSns: mockPublishSns, purge })
+  }
+
+  beforeEach(() => {
+    purge.mockReset()
+  })
+
+  it('RLS を越える接続文字列で削除する', async () => {
+    purge.mockResolvedValue(3)
+    await run()
+    expect(mockGetSsmParam).toHaveBeenCalledWith('/fumireply/review/supabase/db-url-service-role')
+    expect(purge).toHaveBeenCalledWith(DB_URL)
+    expect(mockPublishSns).not.toHaveBeenCalled()
+  })
+
+  it('テーブルがない (0006 適用前) ときは通知しない', async () => {
+    purge.mockRejectedValue(Object.assign(new Error('no table'), { code: '42P01' }))
+    await run()
+    expect(mockPublishSns).not.toHaveBeenCalled()
+  })
+
+  it('それ以外の失敗は通知し、例外は外へ出さない', async () => {
+    purge.mockRejectedValue(new Error('boom'))
+    await expect(run()).resolves.toBeUndefined()
+    expect(mockPublishSns).toHaveBeenCalledWith(TEST_SNS_ARN, expect.stringContaining('90 日削除'))
+  })
+})

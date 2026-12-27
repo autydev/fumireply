@@ -1,8 +1,18 @@
 import { and, eq, isNull, or } from 'drizzle-orm'
 import { conversations, draftMetrics } from '~/server/db/schema'
-import { withTenant } from '~/server/db/with-tenant'
+import { withTenant, type TenantTx } from '~/server/db/with-tenant'
 import { maskText, severity } from '../../../../shared/metrics'
 import { safely } from './draft-metric-lookup'
+
+// #123: 送信か破棄が確定したら古い版はもう送れないので、比較用ハッシュを消す。置き換えの
+// 時点では消さない (入力欄に残った古い版が送られた場合に判定できなくなる)。
+const clearSupersededHashes = (tx: TenantTx, conversationId: string) =>
+  tx
+    .update(draftMetrics)
+    .set({ fpNorm: null, fpLoose: null, fpFacts: null })
+    .where(
+      and(eq(draftMetrics.conversationId, conversationId), eq(draftMetrics.outcome, 'superseded')),
+    )
 
 // #116: 返信画面側の計測。どの関数も例外を外へ出さない (返信送信を止めないため)。
 
@@ -51,6 +61,7 @@ export function markDiscarded(tenantId: string, conversationId: string, id: stri
             or(isNull(draftMetrics.outcome), eq(draftMetrics.outcome, 'superseded')),
           ),
         )
+      await clearSupersededHashes(tx, conversationId)
     }),
   )
 }
@@ -101,6 +112,7 @@ export function markSent(input: {
           fpFacts: null,
         })
         .where(open)
+      await clearSupersededHashes(tx, conversationId)
     }),
   )
 }

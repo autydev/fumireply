@@ -4,6 +4,7 @@ import postgres from 'postgres'
 
 const SSM_PATH_PREFIX = (process.env.SSM_PATH_PREFIX ?? '/fumireply/review/').replace(/\/$/, '')
 const DB_URL_SSM_KEY = `${SSM_PATH_PREFIX}/supabase/db-url`
+const ADMIN_DB_URL_SSM_KEY = `${SSM_PATH_PREFIX}/supabase/db-url-service-role`
 const RETRY_DELAYS_MS = [500, 1500, 4500]
 
 interface SsmCache {
@@ -44,6 +45,10 @@ function getSnsClient(): SNSClient {
   return snsClient
 }
 
+async function defaultPublishSns(arn: string, message: string): Promise<void> {
+  await getSnsClient().send(new PublishCommand({ TopicArn: arn, Message: message }))
+}
+
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -56,11 +61,7 @@ export async function runKeepalive(
   } = {},
 ): Promise<void> {
   const getSsmParam = opts.getSsmParam ?? getSsmParameter
-  const publishSns =
-    opts.publishSns ??
-    (async (arn: string, message: string) => {
-      await getSnsClient().send(new PublishCommand({ TopicArn: arn, Message: message }))
-    })
+  const publishSns = opts.publishSns ?? defaultPublishSns
   const connectAndPing =
     opts.connectAndPing ??
     (async (dbUrl: string) => {
@@ -115,6 +116,72 @@ export async function runKeepalive(
   throw lastError
 }
 
+// #123: 計測の本文と比較用ハッシュは 90 日で消す (specs/011-p0-metrics/definition.md §4)。
+// テナントをまたぐので RLS を越える接続を使う。条件は queries.sql の手動削除と同じ。
+export async function purgeDraftMetrics(dbUrl: string): Promise<number> {
+  const sql = postgres(dbUrl, { max: 1, prepare: false, connect_timeout: 10 })
+  try {
+    const result = await sql`
+      UPDATE draft_metrics
+         SET draft_masked = NULL, sent_masked = NULL, instruction_masked = NULL,
+             fp_norm = NULL, fp_loose = NULL, fp_facts = NULL
+       WHERE created_at < now() - interval '90 days'
+         AND (draft_masked IS NOT NULL OR sent_masked IS NOT NULL
+              OR instruction_masked IS NOT NULL OR fp_norm IS NOT NULL)`
+    return result.count
+  } finally {
+    await sql.end()
+  }
+}
+
+// keep-alive の結果には影響させない (例外を外へ出さない)。失敗は通知する。
+export async function runMetricsPurge(
+  opts: {
+    getSsmParam?: typeof getSsmParameter
+    publishSns?: (arn: string, message: string) => Promise<void>
+    purge?: (dbUrl: string) => Promise<number>
+  } = {},
+): Promise<void> {
+  const getSsmParam = opts.getSsmParam ?? getSsmParameter
+  const publishSns = opts.publishSns ?? defaultPublishSns
+  const purge = opts.purge ?? purgeDraftMetrics
+
+  try {
+    const rows = await purge(await getSsmParam(ADMIN_DB_URL_SSM_KEY))
+    console.info(JSON.stringify({ level: 'INFO', event: 'draft_metrics_purged', rows }))
+  } catch (err) {
+    const code = (err as { code?: string }).code
+    // 0006 のマイグレーション適用前はテーブルがない
+    if (code === '42P01') {
+      console.info(JSON.stringify({ level: 'INFO', event: 'draft_metrics_purge_skipped' }))
+      return
+    }
+    // 接続文字列がログに出ないよう、エラーの種類だけを出す
+    console.error(
+      JSON.stringify({
+        level: 'ERROR',
+        event: 'draft_metrics_purge_failed',
+        error: (err as Error).name,
+        code,
+      }),
+    )
+    const snsTopicArn = process.env.SNS_TOPIC_ARN ?? ''
+    if (!snsTopicArn) return
+    try {
+      await publishSns(snsTopicArn, '計測データの 90 日削除に失敗しました。keep-alive のログを確認してください')
+    } catch (publishError) {
+      console.error(
+        JSON.stringify({
+          level: 'ERROR',
+          event: 'draft_metrics_purge_sns_failed',
+          error: (publishError as Error).name,
+        }),
+      )
+    }
+  }
+}
+
 export const handler = async (): Promise<void> => {
   await runKeepalive()
+  await runMetricsPurge()
 }
