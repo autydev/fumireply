@@ -133,6 +133,8 @@ export function ReplyForm({
 
   // #85: タイムアウトを伝えた下書き。サーバー側に変化があれば、その表示は消す。
   const timedOutRef = useRef(false)
+  // #85: 再生成を始めた時点で、残す本文のある下書きがあったか
+  const regenHadDraftRef = useRef(false)
 
   // Sync latestDraft prop into local state when polling fetches a new value.
   // #85: サーバーの値が変わったときだけ同期する。画面内の状態の変化 (再試行、
@@ -234,14 +236,14 @@ export function ReplyForm({
         setDraftStatus('failed')
       } else if (reason === 'timeout') {
         timedOutRef.current = true
-        if (wasRegenerating) {
+        if (wasRegenerating && regenHadDraftRef.current) {
           // 005: regen timeout keeps the previous body visible (worker leaves
           // status='ready' + body unchanged). Keep instruction so the operator
           // can retry without retyping.
           setError(m.reply_draft_regenerate_timeout())
           setDraftStatus('ready')
         } else {
-          // Auto-batch generation timed out — expose the failure + retry button.
+          // 自動生成と、本文のない下書きの再試行: 失敗として再試行ボタンを出す。
           setError(m.reply_draft_generate_timeout())
           setDraftStatus('failed')
         }
@@ -260,6 +262,7 @@ export function ReplyForm({
     // clobber the freshly generated draft (#84 cross-draft write).
     resetSave()
     regenStartBodyRef.current = bodyRef.current
+    regenHadDraftRef.current = draftStatusRef.current === 'ready'
     setIsRegenerating(true)
     isRegeneratingRef.current = true
     timedOutRef.current = false

@@ -179,8 +179,9 @@ async function processDraftJob(input: {
     const update: AiDraftUpdate = isRegenerate
       ? { status: 'ready', error: 'internal_error' }
       : { status: 'failed', error: 'internal_error' }
+    let terminalStatus: string | undefined
     await withTenant(tenantId, async (tx) => {
-      await tx
+      const [row] = await tx
         .update(aiDrafts)
         .set({
           ...update,
@@ -194,6 +195,8 @@ async function processDraftJob(input: {
             inArray(aiDrafts.status, ['pending', 'ready']),
           ),
         )
+        .returning({ status: aiDrafts.status })
+      terminalStatus = row?.status
     })
     if (isRegenerate) {
       console.info({
@@ -206,7 +209,7 @@ async function processDraftJob(input: {
     console.info({
       event: 'draft_persisted',
       conversationId,
-      status: update.status,
+      status: terminalStatus ?? update.status,
       latencyMs: null,
       ...(isRegenerate ? { triggerType: 'regenerate' as const } : {}),
     })

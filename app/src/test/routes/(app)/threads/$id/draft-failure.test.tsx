@@ -127,4 +127,27 @@ describe('ReplyForm の下書き生成失敗', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('下書きの生成に失敗しました')
     expect(retryButton()).toBeEnabled()
   })
+  it('本文のない下書きの再試行がタイムアウトしても、また再試行できる', async () => {
+    const serverSends = await renderForm({ body: '', status: 'failed', error: 'server_error' })
+
+    await act(async () => fireEvent.click(retryButton()!))
+    await serverSends({ ...pending })
+    await flush(96_000)
+
+    expect(screen.getByRole('alert')).toHaveTextContent('下書きの生成がタイムアウトしました')
+    expect(retryButton()).toBeEnabled()
+  })
+
+  it('本文のある下書きの再生成がタイムアウトしたら、前の下書きのまま残す', async () => {
+    const serverSends = await renderForm({ body: 'previous', status: 'ready', error: null })
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '再生成' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '実行' })))
+    await serverSends({ body: 'previous', status: 'pending', error: null })
+    await flush(96_000)
+
+    expect(screen.getByRole('alert')).toHaveTextContent('再生成がタイムアウトしました')
+    expect(screen.getByRole('textbox', { name: '返信本文' })).toHaveValue('previous')
+    expect(retryButton()).not.toBeInTheDocument()
+  })
 })
