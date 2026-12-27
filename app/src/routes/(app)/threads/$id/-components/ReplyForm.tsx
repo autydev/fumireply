@@ -81,14 +81,25 @@ export function ReplyForm({
   const [draftStatus, setDraftStatus] = useState(latestDraft?.status ?? null)
   // #86: 入力欄の内容を残すために、まだ反映していない下書き。ある間は自動保存しない
   // (サーバーの新しい下書きを、入力欄の内容で上書きしない)
-  const [heldDraft, setHeldDraft] = useState<{ body: string; metricId?: string | null } | null>(
-    null,
-  )
+  const [heldDraft, setHeldDraft] = useState<ServerDraft | null>(() => {
+    // 送信中の会話に戻ったとき、送っている内容とは別の下書きがあれば、失敗した後に選べるようにする
+    const entry = getEntry(conversationId)
+    const unseen =
+      entry?.status === 'sending' &&
+      latestDraft?.status === 'ready' &&
+      latestDraft.body !== entry.body &&
+      latestDraft.body !== entry.draftBody
+    return unseen ? latestDraft : null
+  })
   const [newMessageNotice, setNewMessageNotice] = useState(false)
   // 下書きがない (または生成に失敗した) 状態で入れた内容は、自動保存できない
   const [appliedLocally, setAppliedLocally] = useState(false)
   // 入力欄の内容を残している間は true。この間の下書きは、反映せず保持する
-  const keepTextRef = useRef(false)
+  const keepTextRef = useRef(heldDraft !== null)
+  // #140: 入力欄の内容がもとにしている下書き。自動保存は、この版にだけ書く
+  const baseRef = useRef<ServerDraft | null>(
+    latestDraft?.status === 'ready' && heldDraft === null ? latestDraft : null,
+  )
   const [error, setError] = useState<string | null>(null)
   // 010: 添付 (画像) 状態
   const [attachment, setAttachment] = useState<Attachment | null>(null)
@@ -143,9 +154,17 @@ export function ReplyForm({
     reset: resetSave,
   } = useAutoSave({
     save: async () => {
-      if (draftStatusRef.current !== 'ready') return false
+      const base = baseRef.current
+      if (draftStatusRef.current !== 'ready' || !base) return false
+      const { draftId, version, metricId } = base
       const result = await saveDraftBodyFn({
-        data: { conversationId, body: bodyRef.current },
+        data: {
+          conversationId,
+          body: bodyRef.current,
+          ...(draftId && version
+            ? { expected: { draftId, version, ...(metricId ? { metricId } : {}) } }
+            : {}),
+        },
       })
       return result.saved
     },
@@ -191,15 +210,18 @@ export function ReplyForm({
     latestDraftRef.current = latestDraft
   })
 
-  // 届いた下書きを入力欄に反映する。編集されていれば置き換えず、選べるように保持する
+  // 届いた下書きを入力欄に反映する。編集されているか、送信を待っている間は、置き換えずに
+  // 選べるように保持する
   const offerDraft = (draft: ServerDraft, replaceable: string) => {
     setDraftStatus('ready')
     if (draft.body === bodyRef.current) {
+      baseRef.current = draft
       presentDraft(draft.metricId)
       return
     }
     resetSave()
-    if (bodyRef.current === replaceable) {
+    if (bodyRef.current === replaceable && !sendPending()) {
+      baseRef.current = draft
       keepTextRef.current = false
       setHeldDraft(null)
       setBody(draft.body)
@@ -207,7 +229,7 @@ export function ReplyForm({
       setInstruction('')
     } else {
       keepTextRef.current = true
-      setHeldDraft({ body: draft.body, metricId: draft.metricId })
+      setHeldDraft(draft)
     }
   }
 
@@ -220,6 +242,8 @@ export function ReplyForm({
       setError(null)
     }
     if (!latestDraft) {
+      // 待っていた版は届かない。後の別の下書きに、古い基準を使わない (#140)
+      awaitedRef.current = null
       setDraftStatus(null)
       // 保持している下書きは、サーバーから消えても選べるように残す
       if (!keepTextRef.current) setHeldDraft(null)
@@ -244,8 +268,11 @@ export function ReplyForm({
       awaitedRef.current = null
       const differs = latestDraft.body !== bodyRef.current
       keepTextRef.current = differs
-      setHeldDraft(differs ? { body: latestDraft.body, metricId: latestDraft.metricId } : null)
-      if (!differs) presentDraft(latestDraft.metricId)
+      setHeldDraft(differs ? latestDraft : null)
+      if (!differs) {
+        baseRef.current = latestDraft
+        presentDraft(latestDraft.metricId)
+      }
       setDraftStatus('ready')
       resetSave()
       filledForInboundIdRef.current = latestInboundMessageId
@@ -255,6 +282,7 @@ export function ReplyForm({
     if (awaited) {
       if (awaited.timedOut && latestDraft.error) {
         awaitedRef.current = null
+        baseRef.current = latestDraft
         setError(m.reply_draft_regenerate_failed({ message: latestDraft.error }))
         setDraftStatus('ready')
       } else if (!awaited.draft || isNewerDraft(latestDraft, awaited.draft)) {
@@ -265,15 +293,18 @@ export function ReplyForm({
       // 同じ版 (自動保存の反映など) なら、引き続き待つ
       return
     }
-    if (latestInboundMessageId === filledForInboundIdRef.current) return
+    const base = baseRef.current
+    const replaced = base !== null && isNewerDraft(latestDraft, base)
+    if (latestInboundMessageId === filledForInboundIdRef.current && !replaced) return
     setDraftStatus('ready')
-    if (!bodyRef.current.trim()) {
-      setBody(latestDraft.body)
-      presentDraft(latestDraft.metricId)
+    // もとにした版のままなら、入力中の内容と予約した保存はそのままにする
+    if (replaced || base === null || !bodyRef.current.trim()) {
+      // 空の入力欄と、手を加えていない下書きは置き換える。それ以外は選べるように保持する
+      offerDraft(latestDraft, bodyRef.current.trim() ? (base?.body ?? '') : bodyRef.current)
+      // A different draft is now active — drop any leftover save badge so it can't
+      // assert "保存済み" over a draft it never applied to (#84 badge staleness).
+      resetSave()
     }
-    // A different draft is now active — drop any leftover save badge so it can't
-    // assert "保存済み" over a draft it never applied to (#84 badge staleness).
-    resetSave()
     filledForInboundIdRef.current = latestInboundMessageId
   }, [
     latestDraft?.status,
@@ -366,19 +397,32 @@ export function ReplyForm({
     }
   }, [latestDraft?.status])
 
-  const handleDraftReady = useCallback((draftBody: string, metricId?: string) => {
+  const handleDraftReady = useCallback((
+    draftBody: string,
+    metricId?: string,
+    row?: { draftId: string; version: string },
+  ) => {
+    const ready: ServerDraft = {
+      body: draftBody,
+      status: 'ready',
+      error: null,
+      ...(metricId ? { metricId } : {}),
+      ...row,
+    }
     const awaited = awaitedRef.current
     awaitedRef.current = null
     const edited =
       awaited !== null && bodyRef.current !== awaited.body && bodyRef.current !== draftBody
     if (draftBody === bodyRef.current) {
+      baseRef.current = ready
       keepTextRef.current = false
       setHeldDraft(null)
       presentDraft(metricId)
     } else if (sendPending() || keepTextRef.current || edited) {
       keepTextRef.current = true
-      setHeldDraft({ body: draftBody, metricId })
+      setHeldDraft(ready)
     } else {
+      baseRef.current = ready
       setHeldDraft(null)
       setBody(draftBody)
       presentDraft(metricId)
@@ -636,6 +680,7 @@ export function ReplyForm({
       clearPresented()
       resetSave()
       setBody('')
+      baseRef.current = null
       setDraftStatus(null)
       setHeldDraft(null)
       keepTextRef.current = false
@@ -660,7 +705,11 @@ export function ReplyForm({
       // 離れている間に届いた下書きは、後から選べるように残す
       if (bodyRef.current && bodyRef.current !== result.draftBody) {
         keepTextRef.current = true
-        setHeldDraft({ body: bodyRef.current, metricId: metricIdRef.current })
+        setHeldDraft({
+          ...(baseRef.current ?? { status: 'ready' as const, error: null }),
+          body: bodyRef.current,
+          metricId: metricIdRef.current,
+        })
       }
       setBody(result.body)
     }
@@ -708,6 +757,8 @@ export function ReplyForm({
 
   // 保持した下書きは使わず、入力中の内容を下書きとして保存する
   const keepOwnText = () => {
+    // 見比べて残すと決めたので、保持していた版に上書きする
+    baseRef.current = heldDraft
     keepTextRef.current = false
     awaitedRef.current = null
     setHeldDraft(null)
@@ -715,7 +766,8 @@ export function ReplyForm({
     textareaRef.current?.focus()
   }
 
-  const applyHeldDraft = (draft: NonNullable<typeof heldDraft>) => {
+  const applyHeldDraft = (draft: ServerDraft) => {
+    baseRef.current = draft
     keepTextRef.current = false
     awaitedRef.current = null
     setHeldDraft(null)
@@ -770,6 +822,7 @@ export function ReplyForm({
         resetSave()
         setBody('')
         bodyRef.current = ''
+        baseRef.current = null
         setDraftStatus(null)
         filledForInboundIdRef.current = latestInboundMessageId
         clearPresented()

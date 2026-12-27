@@ -12,6 +12,17 @@ export function draftVersion(row: { latencyMs: number | null; completionTokens: 
 // 画面で見ている下書き
 export type ShownDraft = { draftId: string; status: string; version: string; metricId?: string }
 
+// 版の印は偶然一致することがあるので、生成のたびに変わる計測の版も比べる。片方にしかない、
+// または読めなかった場合は、違う下書きとして扱う (#140)
+export async function isShownVersion(
+  tx: TenantTx,
+  row: { id: string; latencyMs: number | null; completionTokens: number | null },
+  shown: Omit<ShownDraft, 'status'>,
+): Promise<boolean> {
+  if (row.id !== shown.draftId || draftVersion(row) !== shown.version) return false
+  return (await latestMetricId(tx, row.id)) === (shown.metricId ?? null)
+}
+
 // #135: 画面で見ている下書きが、今も最新で同じ版のときだけ破棄する。まだ読み込まれていない
 // 新しい下書き (生成中を含む) があれば、何もしないで false を返す。
 export async function dismissDraft(
@@ -39,18 +50,8 @@ export async function dismissDraft(
   const latest = rows[0]
   if (!latest) return true
   // 版を送らない (更新前の画面の) 呼び出しは、従来通りすべて破棄する
-  if (
-    shown &&
-    (latest.id !== shown.draftId ||
-      latest.status !== shown.status ||
-      draftVersion(latest) !== shown.version)
-  ) {
+  if (shown && (latest.status !== shown.status || !(await isShownVersion(tx, latest, shown)))) {
     return false
-  }
-  // 版の印が偶然一致することがあるので、生成のたびに変わる計測の版も比べる
-  if (shown?.metricId) {
-    const current = await latestMetricId(tx, latest.id)
-    if (current && current !== shown.metricId) return false
   }
 
   await tx
