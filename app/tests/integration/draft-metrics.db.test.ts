@@ -21,6 +21,7 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
   let sql: ReturnType<typeof postgres>
   let service: typeof import('~/server/services/draft-metrics')
   let consume: typeof import('~/server/services/consume-draft')
+  let dismiss: typeof import('~/server/services/dismiss-draft')
   let withTenant: typeof import('~/server/db/with-tenant').withTenant
 
   beforeAll(async () => {
@@ -48,6 +49,7 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
     }
     service = await import('~/server/services/draft-metrics')
     consume = await import('~/server/services/consume-draft')
+    dismiss = await import('~/server/services/dismiss-draft')
     ;({ withTenant } = await import('~/server/db/with-tenant'))
 
     await sql`insert into tenants (id, slug, name, plan, status) values (${TENANT}, 't', 'T', 'free', 'active')`
@@ -122,5 +124,36 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
     expect(await hashed()).toEqual([])
     const [row] = await sql`select status from ai_drafts`
     expect(row.status).toBe('dismissed')
+  })
+  it('見ている版が最新のときだけ下書きを破棄する (#135)', async () => {
+    await sql`delete from draft_metrics`
+    await sql`delete from ai_drafts`
+    const id = await draft('ready')
+    await sql`update ai_drafts set latency_ms = 100, completion_tokens = 5 where id = ${id}`
+    const shown = { draftId: id, status: 'ready', version: '100:5' }
+    const run = (value: typeof shown) =>
+      withTenant(TENANT, (tx) => dismiss.dismissDraft(tx, CONV, value))
+    const status = async () => (await sql`select status from ai_drafts where id = ${id}`)[0].status
+
+    // 生成中、または同じ行に新しい版が書かれた場合は消さない
+    await sql`update ai_drafts set status = 'pending' where id = ${id}`
+    expect(await run(shown)).toBe(false)
+    await sql`update ai_drafts set status = 'ready', latency_ms = 200 where id = ${id}`
+    expect(await run(shown)).toBe(false)
+    expect(await status()).toBe('ready')
+
+    // 版の印が同じでも、計測の版が替わっていれば消さない
+    const metric = async () =>
+      (
+        await sql`insert into draft_metrics
+          (tenant_id, conversation_id, draft_id, trigger_type, prompt_version, masking_version)
+          values (${TENANT}, ${CONV}, ${id}, 'auto', 'p', 'm1') returning id`
+      )[0].id as string
+    const old = await metric()
+    const current = await metric()
+    expect(await run({ ...shown, version: '200:5', metricId: old } as typeof shown)).toBe(false)
+
+    expect(await run({ ...shown, version: '200:5', metricId: current } as typeof shown)).toBe(true)
+    expect(await status()).toBe('dismissed')
   })
 })

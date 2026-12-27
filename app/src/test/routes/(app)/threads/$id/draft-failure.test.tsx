@@ -20,6 +20,7 @@ vi.mock('~/routes/(app)/threads/$id/-lib/draft-metric.fn', () => ({
   rateDraftFn: vi.fn(),
 }))
 
+import { saveDraftBodyFn } from '~/routes/(app)/threads/$id/-lib/save-draft-body.fn'
 import { getDraftStatusFn } from '~/routes/(app)/threads/$id/-lib/get-draft-status.fn'
 import { regenerateDraftFn } from '~/routes/(app)/threads/$id/-lib/regenerate-draft.fn'
 
@@ -149,5 +150,90 @@ describe('ReplyForm の下書き生成失敗', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('再生成がタイムアウトしました')
     expect(screen.getByRole('textbox', { name: '返信本文' })).toHaveValue('previous')
     expect(retryButton()).not.toBeInTheDocument()
+  })
+  async function regenerateAndTimeOut(serverSends: (next: Draft) => void, body: string) {
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '再生成' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '実行' })))
+    await serverSends({ body, status: 'pending', error: null })
+    await flush(96_000)
+  }
+  const textbox = () => screen.getByRole('textbox', { name: '返信本文' })
+
+  it('本文が空の ready から再生成してタイムアウトしたら、再試行できる', async () => {
+    const serverSends = await renderForm({ body: '', status: 'ready', error: null })
+    await regenerateAndTimeOut(serverSends, '')
+
+    expect(retryButton()).toBeInTheDocument()
+  })
+
+  it('タイムアウトの後に届いた新しい本文を反映する', async () => {
+    const serverSends = await renderForm({ body: 'previous', status: 'ready', error: null })
+    await regenerateAndTimeOut(serverSends, 'previous')
+
+    await serverSends({ body: 'regenerated', status: 'ready', error: null })
+
+    expect(textbox()).toHaveValue('regenerated')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('タイムアウトの後に編集していたら、本文を残して知らせる', async () => {
+    const serverSends = await renderForm({ body: 'previous', status: 'ready', error: null })
+    await regenerateAndTimeOut(serverSends, 'previous')
+    fireEvent.change(textbox(), { target: { value: 'my edit' } })
+
+    await serverSends({ body: 'regenerated', status: 'ready', error: null })
+
+    expect(textbox()).toHaveValue('my edit')
+    // 編集した内容で、届いた下書きを上書きしない
+    fireEvent.change(textbox(), { target: { value: 'my edit 2' } })
+    await flush(2_000)
+    expect(saveDraftBodyFn).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '入力欄を置き換える' }))
+    expect(textbox()).toHaveValue('regenerated')
+  })
+
+  it('タイムアウトの後の自動保存の反映は、届いた下書きとみなさない', async () => {
+    const serverSends = await renderForm({
+      body: 'previous',
+      status: 'ready',
+      error: null,
+      version: 'v1',
+    })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '再生成' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '実行' })))
+    await serverSends({ body: 'previous', status: 'pending', error: null, version: 'v1' })
+    await flush(96_000)
+    fireEvent.change(textbox(), { target: { value: 'my edit' } })
+
+    await serverSends({ body: 'my edit', status: 'ready', error: null, version: 'v1' })
+    expect(screen.queryByRole('button', { name: '入力欄を置き換える' })).not.toBeInTheDocument()
+
+    await serverSends({ body: 'regenerated', status: 'ready', error: null, version: 'v2' })
+    expect(textbox()).toHaveValue('my edit')
+    expect(screen.getByRole('button', { name: '入力欄を置き換える' })).toBeInTheDocument()
+  })
+
+  it('本文が空の下書きの再試行がタイムアウトした後、届いた成功を反映する', async () => {
+    const serverSends = await renderForm({ body: '', status: 'ready', error: null, version: 'v1' })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '再生成' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '実行' })))
+    await serverSends({ body: '', status: 'pending', error: null, version: 'v1' })
+    await flush(96_000)
+
+    await serverSends({ body: 'late success', status: 'ready', error: null, version: 'v2' })
+
+    expect(textbox()).toHaveValue('late success')
+    expect(retryButton()).not.toBeInTheDocument()
+  })
+
+  it('タイムアウトの後に失敗が届いたら、失敗を伝える', async () => {
+    const serverSends = await renderForm({ body: 'previous', status: 'ready', error: null })
+    await regenerateAndTimeOut(serverSends, 'previous')
+
+    await serverSends({ body: 'previous', status: 'ready', error: 'server_error' })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('再生成に失敗しました')
+    expect(textbox()).toHaveValue('previous')
   })
 })

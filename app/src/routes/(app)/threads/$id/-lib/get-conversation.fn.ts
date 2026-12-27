@@ -7,6 +7,7 @@ import { aiDrafts, conversations, messages } from '~/server/db/schema'
 import { withTenant, type TenantTx } from '~/server/db/with-tenant'
 import { env } from '~/server/env'
 import { getAttachmentUrl } from '~/server/services/media-url'
+import { draftVersion } from '~/server/services/dismiss-draft'
 import { latestMetricId } from '~/server/services/draft-metric-lookup'
 
 const inputSchema = z.object({ id: z.string().uuid() })
@@ -80,6 +81,9 @@ export type ConversationDetail = {
     error: string | null
     // #116: 計測用の下書きの版の ID
     metricId?: string | null
+    // #135: 破棄するときに、画面で見ている版を指定する
+    draftId?: string
+    version?: string
   } | null
   // 010: media バケットが設定済みなら送信側の画像添付 UI を出す。additive。
   mediaUploadEnabled: boolean
@@ -146,6 +150,8 @@ export async function handleGetConversation(
       status: aiDrafts.status,
       body: aiDrafts.body,
       error: aiDrafts.error,
+      latencyMs: aiDrafts.latencyMs,
+      completionTokens: aiDrafts.completionTokens,
     })
     .from(aiDrafts)
     .where(
@@ -223,6 +229,8 @@ export async function handleGetConversation(
       body: activeDraft.body ?? '',
       status,
       error: activeDraft.error ?? null,
+      draftId: activeDraft.id,
+      version: draftVersion(activeDraft),
       ...(metricId ? { metricId } : {}),
     }
   }
