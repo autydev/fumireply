@@ -9,6 +9,7 @@ import { regenerateDraftFn } from '../-lib/regenerate-draft.fn'
 import { saveDraftBodyFn } from '../-lib/save-draft-body.fn'
 import { markDraftPresentedFn, rateDraftFn } from '../-lib/draft-metric.fn'
 import { DraftBanner } from './DraftBanner'
+import { ConfirmDialog } from '~/components/ui/confirm-dialog'
 import { RegeneratePanel } from './RegeneratePanel'
 import { AutoSaveBadge } from '~/routes/(app)/-components/AutoSaveBadge'
 import { useAutoSave } from '~/routes/(app)/-components/useAutoSave'
@@ -193,6 +194,8 @@ export function ReplyForm({
   const showPolicyWarning =
     hoursRemaining !== null && hoursRemaining <= 6 && hoursRemaining > 0
   const hasDraft = draftStatus === 'ready'
+  // #86: 破棄は確認してから
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   // 010: 送信可否。テキストも添付も無いときだけ不可 (§7 の M-3 緩和)。
   const hasReadyAttachment = attachment?.s3Key != null && uploadState === 'ready'
   const showAttachButton = mediaUploadEnabled && !isWindowClosed
@@ -203,6 +206,9 @@ export function ReplyForm({
   // Surfaces the error message + keeps the regenerate button available so the
   // operator can retry.
   const hasFailed = draftStatus === 'failed'
+  useEffect(() => {
+    if (!hasDraft && !hasFailed) setConfirmingDiscard(false)
+  }, [hasDraft, hasFailed])
 
   // Surface a server-side failed draft on load / poll refresh (the auto-batch
   // draft job hit a terminal error). Keyed on status so it does not clobber the
@@ -459,6 +465,20 @@ export function ReplyForm({
     } finally {
       setSending(false)
     }
+  }
+
+  const discardDraft = () => {
+    setConfirmingDiscard(false)
+    resetSave()
+    setBody('')
+    setDraftStatus(null)
+    setError(null)
+    filledForInboundIdRef.current = latestInboundMessageId
+    const draftMetricId = metricIdRef.current
+    clearPresented()
+    void dismissDraftFn({
+      data: { conversationId, ...(draftMetricId ? { draftMetricId } : {}) },
+    }).then(() => router.invalidate())
   }
 
   // Cmd+Enter shortcut
@@ -798,18 +818,7 @@ export function ReplyForm({
         >
           {(hasDraft || hasFailed) && (
             <button
-              onClick={() => {
-                resetSave()
-                setBody('')
-                setDraftStatus(null)
-                setError(null)
-                filledForInboundIdRef.current = latestInboundMessageId
-                const draftMetricId = metricIdRef.current
-                clearPresented()
-                void dismissDraftFn({
-                  data: { conversationId, ...(draftMetricId ? { draftMetricId } : {}) },
-                }).then(() => router.invalidate())
-              }}
+              onClick={() => setConfirmingDiscard(true)}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -899,6 +908,17 @@ export function ReplyForm({
           </div>
         </div>
       </div>
+
+      {/* 下書きが別の状態に変わったら閉じる (新しい下書きを知らずに破棄しない) */}
+      <ConfirmDialog
+        open={confirmingDiscard && (hasDraft || hasFailed)}
+        title={m.reply_discard_confirm_title()}
+        description={m.reply_discard_confirm_description()}
+        confirmLabel={m.reply_discard_confirm_action()}
+        cancelLabel={m.common_cancel()}
+        onConfirm={discardDraft}
+        onCancel={() => setConfirmingDiscard(false)}
+      />
     </div>
   )
 }

@@ -468,3 +468,45 @@ input, textarea {
     gap: 12px;
   }
 }
+
+/* #86: 確認ダイアログ (components/ui/confirm-dialog.tsx) */
+.confirm-dialog {
+  margin: auto;
+  width: min(360px, calc(100vw - 32px));
+  padding: 18px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-bg-raised);
+  color: var(--color-ink);
+}
+.confirm-dialog::backdrop {
+  background: rgb(0 0 0 / 0.4);
+}
+.confirm-dialog h2 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.confirm-dialog p {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--color-ink-3);
+}
+.confirm-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.confirm-dialog__actions button {
+  padding: 7px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.confirm-dialog__actions .confirm-dialog__confirm {
+  border-color: transparent;
+  background: var(--color-rose-ink);
+  color: white;
+}
