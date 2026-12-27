@@ -22,6 +22,7 @@ vi.mock('~/routes/(app)/threads/$id/-lib/draft-metric.fn', () => ({
   rateDraftFn: vi.fn(),
 }))
 
+import { saveDraftBodyFn } from '~/routes/(app)/threads/$id/-lib/save-draft-body.fn'
 import { dismissDraftFn } from '~/routes/(app)/threads/$id/-lib/dismiss-draft.fn'
 
 const CONV_ID = '00000000-0000-0000-0000-000000000001'
@@ -222,5 +223,57 @@ describe('下書き破棄の確認', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('下書きを破棄できませんでした')
     expect(textbox()).toHaveValue('AI draft')
     expect(textbox()).toBeEnabled()
+  })
+  async function confirmDiscard() {
+    fireEvent.click(discardButton())
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '破棄する' })))
+  }
+  const newer: Draft = { ...shownDraft, body: 'newer draft', version: '200:9' }
+
+  it('応答より先に新しい下書きが届いていても、反映する', async () => {
+    let respond: () => void = () => {}
+    vi.mocked(dismissDraftFn).mockImplementation(
+      () => new Promise((r) => (respond = () => r({ ok: true, dismissed: false }))) as never,
+    )
+    const serverSends = await renderForm()
+    await confirmDiscard()
+    await serverSends(newer)
+
+    await act(async () => respond())
+
+    expect(textbox()).toHaveValue('newer draft')
+    expect(screen.getByRole('alert')).toHaveTextContent('破棄しませんでした')
+  })
+
+  it('編集していたら置き換えず、保存せずに選べるようにする', async () => {
+    vi.mocked(dismissDraftFn).mockResolvedValue({ ok: true, dismissed: false })
+    const serverSends = await renderForm()
+    fireEvent.change(textbox(), { target: { value: 'edited by me' } })
+    await confirmDiscard()
+    vi.mocked(saveDraftBodyFn).mockClear()
+    await serverSends(newer)
+    fireEvent.change(textbox(), { target: { value: 'edited more' } })
+    await act(async () => new Promise((r) => setTimeout(r, 800)))
+
+    expect(textbox()).toHaveValue('edited more')
+    expect(saveDraftBodyFn).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '入力欄を置き換える' }))
+    expect(textbox()).toHaveValue('newer draft')
+  })
+
+  it('破棄の応答を待つ間は、操作できない。終わったら入力欄にフォーカスを移す', async () => {
+    let respond: () => void = () => {}
+    vi.mocked(dismissDraftFn).mockImplementation(
+      () => new Promise((r) => (respond = () => r({ ok: true, dismissed: true }))) as never,
+    )
+    await renderForm()
+    await confirmDiscard()
+    expect(discardButton()).toBeDisabled()
+    expect(textbox()).toBeDisabled()
+
+    await act(async () => respond())
+
+    expect(textbox()).toHaveValue('')
+    expect(textbox()).toHaveFocus()
   })
 })

@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import { aiDrafts } from '~/server/db/schema'
 import type { TenantTx } from '~/server/db/with-tenant'
+import { latestMetricId } from '~/server/services/draft-metric-lookup'
 
 // 下書きの行は新しい受信でも使い回すので、行の ID だけでは版が分からない。生成のたびに
 // ワーカーが書き、自動保存では変わらない値を版の印にする (#135)。
@@ -9,7 +10,7 @@ export function draftVersion(row: { latencyMs: number | null; completionTokens: 
 }
 
 // 画面で見ている下書き
-export type ShownDraft = { draftId: string; status: string; version: string }
+export type ShownDraft = { draftId: string; status: string; version: string; metricId?: string }
 
 // #135: 画面で見ている下書きが、今も最新で同じ版のときだけ破棄する。まだ読み込まれていない
 // 新しい下書き (生成中を含む) があれば、何もしないで false を返す。
@@ -45,6 +46,11 @@ export async function dismissDraft(
       draftVersion(latest) !== shown.version)
   ) {
     return false
+  }
+  // 版の印が偶然一致することがあるので、生成のたびに変わる計測の版も比べる
+  if (shown?.metricId) {
+    const current = await latestMetricId(tx, latest.id)
+    if (current && current !== shown.metricId) return false
   }
 
   await tx

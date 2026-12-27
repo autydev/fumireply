@@ -142,7 +142,18 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
     expect(await run(shown)).toBe(false)
     expect(await status()).toBe('ready')
 
-    expect(await run({ ...shown, version: '200:5' })).toBe(true)
+    // 版の印が同じでも、計測の版が替わっていれば消さない
+    const metric = async () =>
+      (
+        await sql`insert into draft_metrics
+          (tenant_id, conversation_id, draft_id, trigger_type, prompt_version, masking_version)
+          values (${TENANT}, ${CONV}, ${id}, 'auto', 'p', 'm1') returning id`
+      )[0].id as string
+    const old = await metric()
+    const current = await metric()
+    expect(await run({ ...shown, version: '200:5', metricId: old } as typeof shown)).toBe(false)
+
+    expect(await run({ ...shown, version: '200:5', metricId: current } as typeof shown)).toBe(true)
     expect(await status()).toBe('dismissed')
   })
 })

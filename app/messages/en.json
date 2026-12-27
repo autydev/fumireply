@@ -154,7 +154,6 @@
   "thread_attach_text_failure": "The image was sent, but the text failed to send.",
   "send_text_failed_notice": "Your reply to {name}: the image was sent, but the text was not.",
   "reply_held_draft_keep": "Keep my text",
-  "reply_draft_arrived_not_applied": "A regenerated draft arrived, but your edits were kept.",
   "reply_discard_closed_notice": "The draft changed, so the confirmation was closed.",
   "reply_discard_outdated": "The draft changed, so nothing was discarded. Please check it.",
   "reply_discard_failed": "Could not discard the draft. Please try again."

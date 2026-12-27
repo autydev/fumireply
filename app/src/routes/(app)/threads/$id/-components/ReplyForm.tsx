@@ -11,6 +11,7 @@ import { markDraftPresentedFn, rateDraftFn } from '../-lib/draft-metric.fn'
 import { DraftBanner } from './DraftBanner'
 import { ConfirmDialog } from '~/components/ui/confirm-dialog'
 import { RegeneratePanel } from './RegeneratePanel'
+import { isNewerDraft, type ServerDraft } from './server-draft'
 import { useUndoableSend } from './useUndoableSend'
 import {
   beginSend,
@@ -176,19 +177,41 @@ export function ReplyForm({
   const timedOutRef = useRef(false)
   // #85: 再生成を始めた時点で、残す本文のある下書きがあったか
   const regenHadDraftRef = useRef(false)
-  // 次に届く下書きで置き換えてよい本文 (入力欄がこのままなら反映する)
-  const replaceableBodyRef = useRef<string | null>(null)
-  const serverBodyRef = useRef('')
+  // #134 / #135: 後から届く版を待っている状態 (タイムアウトの後と、破棄しなかった後)。
+  // 入力欄が body のままなら置き換え、編集されていれば保持する
+  const awaitedRef = useRef<{ body: string; draft: ServerDraft | null; timedOut: boolean } | null>(
+    null,
+  )
+  const latestDraftRef = useRef(latestDraft)
   useEffect(() => {
-    serverBodyRef.current = latestDraft?.body ?? ''
-  }, [latestDraft?.body])
+    latestDraftRef.current = latestDraft
+  })
+
+  // 届いた下書きを入力欄に反映する。編集されていれば置き換えず、選べるように保持する
+  const offerDraft = (draft: ServerDraft, replaceable: string) => {
+    setDraftStatus('ready')
+    if (draft.body === bodyRef.current) {
+      presentDraft(draft.metricId)
+      return
+    }
+    resetSave()
+    if (bodyRef.current === replaceable) {
+      keepTextRef.current = false
+      setHeldDraft(null)
+      setBody(draft.body)
+      presentDraft(draft.metricId)
+      setInstruction('')
+    } else {
+      keepTextRef.current = true
+      setHeldDraft({ body: draft.body, metricId: draft.metricId })
+    }
+  }
 
   // Sync latestDraft prop into local state when polling fetches a new value.
   // #85: サーバーの値が変わったときだけ同期する。画面内の状態の変化 (再試行、
   // タイムアウト、生成失敗) で走らせると、読み込み直す前の古い値に巻き戻る。
   useEffect(() => {
-    const timedOut = timedOutRef.current
-    if (timedOut) {
+    if (timedOutRef.current) {
       timedOutRef.current = false
       setError(null)
     }
@@ -201,6 +224,7 @@ export function ReplyForm({
       return
     }
     if (latestDraft.status !== 'ready') {
+      if (latestDraft.status === 'failed') awaitedRef.current = null
       setDraftStatus(latestDraft.status)
       setHeldDraft(null)
       // Draft left 'ready' (pending/failed) — the autosave target is gone, so
@@ -213,7 +237,7 @@ export function ReplyForm({
       keepTextRef.current ||
       (latestInboundMessageId !== filledForInboundIdRef.current && sendPending())
     if (keep) {
-      replaceableBodyRef.current = null
+      awaitedRef.current = null
       const differs = latestDraft.body !== bodyRef.current
       keepTextRef.current = differs
       setHeldDraft(differs ? { body: latestDraft.body, metricId: latestDraft.metricId } : null)
@@ -222,24 +246,18 @@ export function ReplyForm({
       filledForInboundIdRef.current = latestInboundMessageId
       return
     }
-    // #134 / #135: タイムアウトの後に届いた下書きや、破棄しなかった新しい下書き
-    const replaceable = replaceableBodyRef.current
-    if (replaceable !== null) {
-      replaceableBodyRef.current = null
-      if (timedOut && latestDraft.error) {
+    const awaited = awaitedRef.current
+    if (awaited) {
+      if (awaited.timedOut && latestDraft.error) {
+        awaitedRef.current = null
         setError(m.reply_draft_regenerate_failed({ message: latestDraft.error }))
-      } else if (latestDraft.body !== replaceable) {
-        if (bodyRef.current === replaceable) {
-          setBody(latestDraft.body)
-          presentDraft(latestDraft.metricId)
-          setInstruction('')
-        } else {
-          setError(m.reply_draft_arrived_not_applied())
-        }
+        setDraftStatus('ready')
+      } else if (!awaited.draft || isNewerDraft(latestDraft, awaited.draft)) {
+        awaitedRef.current = null
+        offerDraft(latestDraft, awaited.body)
+        filledForInboundIdRef.current = latestInboundMessageId
       }
-      setDraftStatus('ready')
-      resetSave()
-      filledForInboundIdRef.current = latestInboundMessageId
+      // 同じ版 (自動保存の反映など) なら、引き続き待つ
       return
     }
     if (latestInboundMessageId === filledForInboundIdRef.current) return
@@ -256,6 +274,9 @@ export function ReplyForm({
     latestDraft?.status,
     latestDraft?.body,
     latestDraft?.metricId,
+    latestDraft?.draftId,
+    latestDraft?.version,
+    latestDraft?.error,
     latestInboundMessageId,
     resetSave,
     presentDraft,
@@ -294,6 +315,13 @@ export function ReplyForm({
       if (document.activeElement === document.body) textareaRef.current?.focus()
     }
   }, [queued, sending])
+  // #135: 破棄できたら破棄ボタンが消えるので、入力欄にフォーカスを移す
+  const focusAfterDiscardRef = useRef(false)
+  useEffect(() => {
+    if (discarding || !focusAfterDiscardRef.current) return
+    focusAfterDiscardRef.current = false
+    textareaRef.current?.focus()
+  }, [discarding])
   // 010: 送信可否。テキストも添付も無いときだけ不可 (§7 の M-3 緩和)。
   const hasReadyAttachment = attachment?.s3Key != null && uploadState === 'ready'
   const showAttachButton = mediaUploadEnabled && !isWindowClosed
@@ -334,11 +362,14 @@ export function ReplyForm({
   }, [latestDraft?.status])
 
   const handleDraftReady = useCallback((draftBody: string, metricId?: string) => {
-    if (sendPending() || keepTextRef.current) {
+    const awaited = awaitedRef.current
+    awaitedRef.current = null
+    const edited =
+      awaited !== null && bodyRef.current !== awaited.body && bodyRef.current !== draftBody
+    if (sendPending() || keepTextRef.current || edited) {
       keepTextRef.current = true
       setHeldDraft({ body: draftBody, metricId })
     } else {
-      replaceableBodyRef.current = null
       setHeldDraft(null)
       setBody(draftBody)
       presentDraft(metricId)
@@ -363,13 +394,19 @@ export function ReplyForm({
         setDraftStatus('failed')
       } else if (reason === 'timeout') {
         timedOutRef.current = true
+        // 再生成した版が遅れて届いたら反映する (#134)
+        if (wasRegenerating) {
+          awaitedRef.current = {
+            body: regenStartBodyRef.current,
+            draft: latestDraftRef.current,
+            timedOut: true,
+          }
+        }
         if (wasRegenerating && regenHadDraftRef.current) {
           // 005: regen timeout keeps the previous body visible (worker leaves
           // status='ready' + body unchanged). Keep instruction so the operator
           // can retry without retyping.
           setError(m.reply_draft_regenerate_timeout())
-          // 遅れて届いたら反映する (#134)
-          replaceableBodyRef.current = regenStartBodyRef.current
           setDraftStatus('ready')
         } else {
           // 自動生成と、本文のない下書きの再試行: 失敗として再試行ボタンを出す。
@@ -396,8 +433,8 @@ export function ReplyForm({
     // #134: 本文が空の ready は、残す下書きがないものとして扱う
     regenHadDraftRef.current =
       draftStatusRef.current === 'ready' &&
-      (bodyRef.current.trim() !== '' || serverBodyRef.current.trim() !== '')
-    replaceableBodyRef.current = null
+      (bodyRef.current.trim() !== '' || (latestDraftRef.current?.body ?? '').trim() !== '')
+    awaitedRef.current = null
     setIsRegenerating(true)
     isRegeneratingRef.current = true
     timedOutRef.current = false
@@ -637,7 +674,7 @@ export function ReplyForm({
 
     setError(null)
     setNewMessageNotice(false)
-    replaceableBodyRef.current = null
+    awaitedRef.current = null
     const data = {
       conversationId,
       body,
@@ -663,6 +700,7 @@ export function ReplyForm({
   // 保持した下書きは使わず、入力中の内容を下書きとして保存する
   const keepOwnText = () => {
     keepTextRef.current = false
+    awaitedRef.current = null
     setHeldDraft(null)
     if (draftStatusRef.current === 'ready') scheduleSave()
     textareaRef.current?.focus()
@@ -670,6 +708,7 @@ export function ReplyForm({
 
   const applyHeldDraft = (draft: NonNullable<typeof heldDraft>) => {
     keepTextRef.current = false
+    awaitedRef.current = null
     setHeldDraft(null)
     setBody(draft.body)
     presentDraft(draft.metricId)
@@ -682,41 +721,58 @@ export function ReplyForm({
   // #135: サーバーが破棄したと返してから画面を消す。見ている版が古ければ破棄されない
   const discardDraft = async () => {
     const target = discardTarget
+    if (!target) return
     setDiscardTarget(null)
     setDiscarding(true)
     setError(null)
-    replaceableBodyRef.current = null
+    awaitedRef.current = null
     const draftMetricId = metricIdRef.current
+    // 応答を待つ間に、定期読み込みで届いていた下書き
+    const arrived = () => {
+      const latest = latestDraftRef.current
+      return latest?.status === 'ready' && isNewerDraft(latest, target) ? latest : null
+    }
     try {
       const result = await dismissDraftFn({
         data: {
           conversationId,
           ...(draftMetricId ? { draftMetricId } : {}),
-          ...(target?.draftId && target.version
-            ? { shown: { draftId: target.draftId, status: target.status, version: target.version } }
+          ...(target.draftId && target.version
+            ? {
+                shown: {
+                  draftId: target.draftId,
+                  status: target.status,
+                  version: target.version,
+                  ...(target.metricId ? { metricId: target.metricId } : {}),
+                },
+              }
             : {}),
         },
       })
       if (result.dismissed) {
+        focusAfterDiscardRef.current = true
         keepTextRef.current = false
         setHeldDraft(null)
         setNewMessageNotice(false)
         resetSave()
         setBody('')
+        bodyRef.current = ''
         setDraftStatus(null)
         filledForInboundIdRef.current = latestInboundMessageId
         clearPresented()
+        const next = arrived()
+        if (next && next.draftId !== target.draftId) offerDraft(next, '')
       } else {
-        // 入力欄を触っていなければ、読み込んだ新しい下書きに置き換える
-        replaceableBodyRef.current = bodyRef.current === target?.body ? bodyRef.current : null
-        if (replaceableBodyRef.current === null) filledForInboundIdRef.current = latestInboundMessageId
+        const next = arrived()
+        if (next) offerDraft(next, target.body)
+        else awaitedRef.current = { body: target.body, draft: target, timedOut: false }
         setError(m.reply_discard_outdated())
       }
     } catch {
       setError(m.reply_discard_failed())
     } finally {
       setDiscarding(false)
-      await router.invalidate()
+      void Promise.resolve(router.invalidate()).catch(() => {})
     }
   }
 
@@ -1127,7 +1183,7 @@ export function ReplyForm({
             generation failed (retry button). */}
         <div style={{ padding: '0 14px 6px' }}>
           <RegeneratePanel
-            isVisible={(hasDraft || hasFailed) && !queued}
+            isVisible={(hasDraft || hasFailed) && !busy}
             isRegenerating={isRegenerating}
             instruction={instruction}
             onInstructionChange={setInstruction}
@@ -1147,6 +1203,7 @@ export function ReplyForm({
         >
           {(hasDraft || hasFailed) && !queued && !heldDraft && (
             <button
+              disabled={busy}
               onClick={() => {
                 discardInboundIdRef.current = latestInboundMessageId
                 setNotice('')

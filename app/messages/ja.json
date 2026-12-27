@@ -154,7 +154,6 @@
   "thread_attach_text_failure": "画像は送信済みですが、テキストの送信に失敗しました。",
   "send_text_failed_notice": "{name} さんへの返信は、画像は送信済みですが、テキストを送信できませんでした。",
   "reply_held_draft_keep": "入力中の内容を残す",
-  "reply_draft_arrived_not_applied": "再生成した下書きが届きましたが、編集中の内容を残しました。",
   "reply_discard_closed_notice": "下書きが更新されたため、確認を閉じました。",
   "reply_discard_outdated": "下書きが更新されたため、破棄しませんでした。内容を確認してください。",
   "reply_discard_failed": "下書きを破棄できませんでした。もう一度お試しください。"

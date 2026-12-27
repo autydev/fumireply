@@ -20,6 +20,7 @@ vi.mock('~/routes/(app)/threads/$id/-lib/draft-metric.fn', () => ({
   rateDraftFn: vi.fn(),
 }))
 
+import { saveDraftBodyFn } from '~/routes/(app)/threads/$id/-lib/save-draft-body.fn'
 import { getDraftStatusFn } from '~/routes/(app)/threads/$id/-lib/get-draft-status.fn'
 import { regenerateDraftFn } from '~/routes/(app)/threads/$id/-lib/regenerate-draft.fn'
 
@@ -183,7 +184,47 @@ describe('ReplyForm の下書き生成失敗', () => {
     await serverSends({ body: 'regenerated', status: 'ready', error: null })
 
     expect(textbox()).toHaveValue('my edit')
-    expect(screen.getByRole('alert')).toHaveTextContent('編集中の内容を残しました')
+    // 編集した内容で、届いた下書きを上書きしない
+    fireEvent.change(textbox(), { target: { value: 'my edit 2' } })
+    await flush(2_000)
+    expect(saveDraftBodyFn).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '入力欄を置き換える' }))
+    expect(textbox()).toHaveValue('regenerated')
+  })
+
+  it('タイムアウトの後の自動保存の反映は、届いた下書きとみなさない', async () => {
+    const serverSends = await renderForm({
+      body: 'previous',
+      status: 'ready',
+      error: null,
+      version: 'v1',
+    })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '再生成' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '実行' })))
+    await serverSends({ body: 'previous', status: 'pending', error: null, version: 'v1' })
+    await flush(96_000)
+    fireEvent.change(textbox(), { target: { value: 'my edit' } })
+
+    await serverSends({ body: 'my edit', status: 'ready', error: null, version: 'v1' })
+    expect(screen.queryByRole('button', { name: '入力欄を置き換える' })).not.toBeInTheDocument()
+
+    await serverSends({ body: 'regenerated', status: 'ready', error: null, version: 'v2' })
+    expect(textbox()).toHaveValue('my edit')
+    expect(screen.getByRole('button', { name: '入力欄を置き換える' })).toBeInTheDocument()
+  })
+
+  it('本文が空の下書きの再試行がタイムアウトした後、届いた成功を反映する', async () => {
+    const serverSends = await renderForm({ body: '', status: 'ready', error: null, version: 'v1' })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '再生成' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '実行' })))
+    await serverSends({ body: '', status: 'pending', error: null, version: 'v1' })
+    await flush(96_000)
+
+    await serverSends({ body: 'late success', status: 'ready', error: null, version: 'v2' })
+
+    expect(textbox()).toHaveValue('late success')
+    expect(retryButton()).not.toBeInTheDocument()
   })
 
   it('タイムアウトの後に失敗が届いたら、失敗を伝える', async () => {

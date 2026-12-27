@@ -15,6 +15,7 @@ const inputSchema = z.object({
       draftId: z.string().uuid(),
       status: z.enum(['pending', 'ready', 'failed']),
       version: z.string().max(64),
+      metricId: z.string().uuid().optional(),
     })
     .optional(),
 })
