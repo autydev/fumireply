@@ -133,7 +133,7 @@ function buildReadTx({
   historyResult?: Array<{ direction: string; body: string; messageType: string }>
 } = {}) {
   let n = 0
-  return {
+  const tx = {
     select: vi.fn(() => {
       n++
       if (n === 1) {
@@ -169,6 +169,14 @@ function buildReadTx({
         }
       }
       if (n === 3) {
+        // page price_guide data_as_of: from().innerJoin().where()
+        return {
+          from: vi.fn(() => ({
+            innerJoin: vi.fn(() => ({ where: vi.fn(() => Promise.resolve([])) })),
+          })),
+        }
+      }
+      if (n === 4) {
         // last outbound ts (008): from().where().orderBy().limit()
         return {
           from: vi.fn(() => ({
@@ -180,7 +188,7 @@ function buildReadTx({
           })),
         }
       }
-      if (n === 4) {
+      if (n === 5) {
         return {
           from: vi.fn(() => ({
             where: vi.fn(() => ({
@@ -202,6 +210,10 @@ function buildReadTx({
       }
     }),
   }
+  // savepoint (tx.transaction) は同じモックをそのまま渡す
+  return Object.assign(tx, {
+    transaction: vi.fn(async (fn: (sp: unknown) => unknown) => fn(tx)),
+  })
 }
 
 function buildWriteTx() {

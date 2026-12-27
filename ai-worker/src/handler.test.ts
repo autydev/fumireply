@@ -169,13 +169,20 @@ function buildReadTx({
           })),
         }
       } else if (n === 3) {
+        // page price_guide data_as_of: from().innerJoin().where()
+        return {
+          from: vi.fn(() => ({
+            innerJoin: vi.fn(() => ({ where: vi.fn(() => Promise.resolve([])) })),
+          })),
+        }
+      } else if (n === 4) {
         // last outbound ts (008): from().where().orderBy().limit()
         return {
           from: vi.fn(() => ({
             where: vi.fn(() => ({ orderBy: boundaryOrderBy })),
           })),
         }
-      } else if (n === 4) {
+      } else if (n === 5) {
         // unanswered batch: from().where().orderBy().limit()
         return {
           from: vi.fn(() => ({
@@ -201,7 +208,8 @@ function buildReadTx({
     }),
   }
 
-  return Object.assign(tx, { boundaryOrderBy, boundaryLimit })
+  const transaction = vi.fn(async (fn: (sp: unknown) => unknown) => fn(tx))
+  return Object.assign(tx, { transaction, boundaryOrderBy, boundaryLimit })
 }
 
 // Build write transaction mock (update ai_drafts — generate result or dismiss)
@@ -300,6 +308,7 @@ describe('handler — normal batch draft', () => {
     expect(setCall.completionTokens).toBe(20)
   
     expect(mockRecordDraftMetric).toHaveBeenCalledWith(
+      writeTx,
       expect.objectContaining({
         conversationId: CONVERSATION_ID,
         draftBody: 'Test reply draft.',
@@ -699,5 +708,64 @@ describe('handler — summary jobType', () => {
     } finally {
       delete process.env.SUMMARY_PIPELINE_ENABLED
     }
+  })
+})
+
+describe('handler — 0006 マイグレーション未適用と版の対応 (#123)', () => {
+  it('keeps the other settings when reading the new price-guide columns fails', async () => {
+    const readTx = buildReadTx({
+      settingsResult: [
+        {
+          summary: null,
+          lastSummarizedAt: null,
+          tonePreset: null,
+          customPrompt: null,
+          pageCustomPrompt: 'PAGE-PROMPT-MARKER',
+        },
+      ],
+    })
+    // 2 本目の savepoint (相場の基準日) だけを失敗させる
+    let savepoints = 0
+    readTx.transaction.mockImplementation(async (fn: (sp: unknown) => unknown) => {
+      savepoints++
+      if (savepoints === 2) {
+        // 本物の実装と同じ順番で select を 1 本消費させる
+        readTx.select()
+        throw new Error('column "price_guide_data_as_of" does not exist')
+      }
+      return fn(readTx)
+    })
+    const { mockTx: writeTx } = buildWriteTx()
+    mockWithTenant
+      .mockImplementationOnce(async (_id: string, fn: (tx: unknown) => unknown) => fn(readTx))
+      .mockImplementationOnce(async (_id: string, fn: (tx: unknown) => unknown) => fn(writeTx))
+    mockAnthropicCreate.mockResolvedValue(makeAnthropicResponse())
+
+    await handler(makeSqsEvent(draftJob()), {} as never, () => {})
+
+    expect(JSON.stringify(mockAnthropicCreate.mock.calls[0][0].system)).toContain(
+      'PAGE-PROMPT-MARKER',
+    )
+    expect(mockRecordDraftMetric).toHaveBeenCalledWith(
+      writeTx,
+      expect.objectContaining({ priceGuideDataAsOf: null }),
+    )
+  })
+
+  it('records the metric after the draft update, in the same transaction', async () => {
+    const readTx = buildReadTx()
+    const { mockTx: writeTx, updateWhere } = buildWriteTx()
+    mockWithTenant
+      .mockImplementationOnce(async (_id: string, fn: (tx: unknown) => unknown) => fn(readTx))
+      .mockImplementationOnce(async (_id: string, fn: (tx: unknown) => unknown) => fn(writeTx))
+    mockAnthropicCreate.mockResolvedValue(makeAnthropicResponse())
+
+    await handler(makeSqsEvent(draftJob()), {} as never, () => {})
+
+    expect(updateWhere.mock.invocationCallOrder[0]).toBeLessThan(
+      mockRecordDraftMetric.mock.invocationCallOrder[0],
+    )
+    expect(mockRecordDraftMetric.mock.calls[0][0]).toBe(writeTx)
+    expect(mockWithTenant).toHaveBeenCalledTimes(2)
   })
 })
