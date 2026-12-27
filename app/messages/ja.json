@@ -135,5 +135,9 @@
   "reply_draft_regenerate_enqueue_failed": "再生成リクエストの送信に失敗しました",
   "reply_draft_generate_failed": "下書きの生成に失敗しました。再生成をお試しください。",
   "reply_draft_generate_timeout": "下書きの生成がタイムアウトしました。再生成をお試しください。",
-  "reply_draft_retry": "下書きを再生成する"
+  "reply_draft_retry": "下書きを再生成する",
+  "reply_discard_confirm_title": "下書きを破棄しますか？",
+  "reply_discard_confirm_description": "入力欄の内容も消えます。元に戻せません。",
+  "reply_discard_confirm_action": "破棄する",
+  "common_cancel": "キャンセル"
 }
