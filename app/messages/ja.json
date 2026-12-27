@@ -30,6 +30,7 @@
   "reply_error_generic": "送信に失敗しました。",
   "reply_draft_generating": "下書き生成中…",
   "reply_error_validation_failed": "入力内容が不正です。",
+  "reply_error_placeholder": "⟦NAME_1⟧ のような置き換え記号が本文に残っています。書き直してから送信してください。",
   "reply_error_send_failed": "送信中にエラーが発生しました。",
   "thread_attach_image": "画像を添付",
   "thread_attach_remove": "添付を取り消す",

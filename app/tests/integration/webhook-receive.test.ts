@@ -238,12 +238,9 @@ describe('webhook handler — integration', () => {
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0)
   })
 
-  it('SQS enqueue fails: still returns 200 (best-effort)', async () => {
+  it('SQS enqueue fails: throws so Meta redelivers (#125)', async () => {
     sqsMock.on(SendMessageCommand).rejects(new Error('SQS timeout'))
 
-    const result = await handler(makePostEvent(makeTextPayload()))
-
-    expect(result.statusCode).toBe(200)
-    expect(result.body).toBe('EVENT_RECEIVED')
+    await expect(handler(makePostEvent(makeTextPayload()))).rejects.toThrow('draft_enqueue_failed')
   })
 })
