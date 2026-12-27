@@ -17,6 +17,7 @@ import {
   beginSend,
   finishSend,
   getEntry,
+  registerQueuedSend,
   takeOutcome,
   useOutboxEntry,
   type OutgoingReply,
@@ -65,6 +66,7 @@ export function ReplyForm({
   const queued = undoable.secondsLeft !== null
   const sending = outgoing?.status === 'sending'
   const busy = sending || queued || discarding
+  useEffect(() => registerQueuedSend(undoable.flush), [undoable.flush])
   const { isQueued } = undoable
   const sendPending = useCallback(
     () => isQueued() || getEntry(conversationId)?.status === 'sending',
@@ -217,8 +219,8 @@ export function ReplyForm({
     }
     if (!latestDraft) {
       setDraftStatus(null)
-      setHeldDraft(null)
-      keepTextRef.current = false
+      // 保持している下書きは、サーバーから消えても選べるように残す
+      if (!keepTextRef.current) setHeldDraft(null)
       // No active draft to save to — any leftover badge is moot (#84).
       resetSave()
       return
@@ -226,7 +228,7 @@ export function ReplyForm({
     if (latestDraft.status !== 'ready') {
       if (latestDraft.status === 'failed') awaitedRef.current = null
       setDraftStatus(latestDraft.status)
-      setHeldDraft(null)
+      if (!keepTextRef.current) setHeldDraft(null)
       // Draft left 'ready' (pending/failed) — the autosave target is gone, so
       // drop the badge instead of leaving a stale/dead one behind (#84).
       resetSave()
@@ -241,6 +243,7 @@ export function ReplyForm({
       const differs = latestDraft.body !== bodyRef.current
       keepTextRef.current = differs
       setHeldDraft(differs ? { body: latestDraft.body, metricId: latestDraft.metricId } : null)
+      if (!differs) presentDraft(latestDraft.metricId)
       setDraftStatus('ready')
       resetSave()
       filledForInboundIdRef.current = latestInboundMessageId
@@ -366,7 +369,11 @@ export function ReplyForm({
     awaitedRef.current = null
     const edited =
       awaited !== null && bodyRef.current !== awaited.body && bodyRef.current !== draftBody
-    if (sendPending() || keepTextRef.current || edited) {
+    if (draftBody === bodyRef.current) {
+      keepTextRef.current = false
+      setHeldDraft(null)
+      presentDraft(metricId)
+    } else if (sendPending() || keepTextRef.current || edited) {
       keepTextRef.current = true
       setHeldDraft({ body: draftBody, metricId })
     } else {
@@ -712,7 +719,6 @@ export function ReplyForm({
     setHeldDraft(null)
     setBody(draft.body)
     presentDraft(draft.metricId)
-    setDraftStatus('ready')
     resetSave()
     setError(null)
     textareaRef.current?.focus()
@@ -1065,7 +1071,20 @@ export function ReplyForm({
               color: 'var(--color-ink-3)',
             }}
           >
-            <span role="status">{m.reply_held_draft()}</span>
+            <span role="status" style={{ flex: 1, minWidth: 0 }}>
+              {m.reply_held_draft()}
+              <span
+                style={{
+                  display: 'block',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  color: 'var(--color-ink-2)',
+                }}
+              >
+                {heldDraft.body}
+              </span>
+            </span>
             <button
               type="button"
               onClick={() => applyHeldDraft(heldDraft)}
@@ -1157,7 +1176,7 @@ export function ReplyForm({
         )}
 
         {/* #85: 失敗した下書きは 1 クリックで再試行できる (指示を付けるなら下の再生成) */}
-        {hasFailed && (
+        {hasFailed && !heldDraft && (
           <div style={{ padding: '0 14px 6px' }}>
             <button
               type="button"
@@ -1183,7 +1202,7 @@ export function ReplyForm({
             generation failed (retry button). */}
         <div style={{ padding: '0 14px 6px' }}>
           <RegeneratePanel
-            isVisible={(hasDraft || hasFailed) && !busy}
+            isVisible={(hasDraft || hasFailed) && !busy && !heldDraft}
             isRegenerating={isRegenerating}
             instruction={instruction}
             onInstructionChange={setInstruction}

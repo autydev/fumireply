@@ -26,10 +26,11 @@ export function useUndoableSend(delaySeconds = 5) {
     (job: () => void) => {
       if (jobRef.current) return
       jobRef.current = job
-      let left = delaySeconds
-      setSecondsLeft(left)
+      // 端末の休止などでタイマーが遅れても、猶予が延びないように期限の時刻で数える
+      const deadline = Date.now() + delaySeconds * 1000
+      setSecondsLeft(delaySeconds)
       timerRef.current = setInterval(() => {
-        left -= 1
+        const left = Math.ceil((deadline - Date.now()) / 1000)
         if (left <= 0) flush()
         else setSecondsLeft(left)
       }, 1000)
@@ -56,5 +57,5 @@ export function useUndoableSend(delaySeconds = 5) {
     }
   }, [flush])
 
-  return { secondsLeft, start, cancel, isQueued }
+  return { secondsLeft, start, cancel, flush, isQueued }
 }

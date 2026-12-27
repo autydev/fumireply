@@ -96,6 +96,37 @@ export function dismissNotice(conversationId: string) {
   if (entry) setEntry(conversationId, { ...entry, noticeDismissed: true })
 }
 
+// 猶予を待っている送信をすぐ送る関数。返信欄が登録する
+const queuedSends = new Set<() => void>()
+
+export function registerQueuedSend(flush: () => void) {
+  queuedSends.add(flush)
+  return () => {
+    queuedSends.delete(flush)
+  }
+}
+
+const sendingCount = () =>
+  Object.values(state.entries).filter((entry) => entry.status === 'sending').length
+
+// ログアウトの前に呼ぶ。認証が切れてから送って失敗し、次の利用者の画面に通知が
+// 出ないように、待っている送信を送り切る
+export async function settleSends(timeoutMs = 25_000) {
+  for (const flush of queuedSends) flush()
+  if (sendingCount() === 0) return
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      unsubscribe()
+      resolve()
+    }
+    const timer = setTimeout(done, timeoutMs)
+    const unsubscribe = subscribe(() => {
+      if (sendingCount() === 0) done()
+    })
+  })
+}
+
 export function resetOutbox() {
   update(EMPTY)
 }

@@ -1,6 +1,6 @@
 import { createFileRoute, Outlet, Link, useRouter, useLocation, redirect } from '@tanstack/react-router'
 import { TokenStatusBanner } from './-components/TokenStatusBanner'
-import { resetOutbox } from './-components/outbox'
+import { resetOutbox, settleSends } from './-components/outbox'
 import { SendFailureNotice } from './-components/SendFailureNotice'
 import { LanguageToggle } from './-components/LanguageToggle'
 import { logoutFn } from '~/server/fns/logout.fn'
@@ -78,6 +78,7 @@ function Sidebar() {
   const location = useLocation()
 
   async function handleLogout() {
+    await settleSends()
     resetOutbox()
     await logoutFn()
     await router.navigate({ to: '/login', search: { returnTo: undefined, error: undefined } })
@@ -238,6 +239,7 @@ function MobileTopBar() {
   const router = useRouter()
 
   async function handleLogout() {
+    await settleSends()
     resetOutbox()
     await logoutFn()
     await router.navigate({ to: '/login', search: { returnTo: undefined, error: undefined } })
