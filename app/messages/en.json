@@ -139,5 +139,19 @@
   "reply_discard_confirm_title": "Discard this draft?",
   "reply_discard_confirm_description": "The reply text is cleared too. This cannot be undone.",
   "reply_discard_confirm_action": "Discard draft",
-  "common_cancel": "Cancel"
+  "common_cancel": "Cancel",
+  "reply_send_pending": "Sending shortly",
+  "reply_send_undo": "Undo",
+  "send_failed_notice": "Your reply to {name} was not sent. Open the conversation to check.",
+  "send_failed_open": "Open",
+  "common_close": "Close",
+  "reply_send_seconds_left": "{seconds}s left",
+  "send_partial_notice": "Your reply to {name}: the text was sent, but the image was not.",
+  "reply_send_undo_hint": "You can undo within 5 seconds",
+  "reply_held_draft": "A new draft has arrived. Your text is not saved until you choose.",
+  "reply_held_draft_use": "Replace my text",
+  "reply_sent_new_message": "A new message arrived while you were sending. Please check the conversation.",
+  "thread_attach_text_failure": "The image was sent, but the text failed to send.",
+  "send_text_failed_notice": "Your reply to {name}: the image was sent, but the text was not.",
+  "reply_held_draft_keep": "Keep my text"
 }

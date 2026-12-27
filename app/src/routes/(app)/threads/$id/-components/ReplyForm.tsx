@@ -11,6 +11,16 @@ import { markDraftPresentedFn, rateDraftFn } from '../-lib/draft-metric.fn'
 import { DraftBanner } from './DraftBanner'
 import { ConfirmDialog } from '~/components/ui/confirm-dialog'
 import { RegeneratePanel } from './RegeneratePanel'
+import { useUndoableSend } from './useUndoableSend'
+import {
+  beginSend,
+  finishSend,
+  getEntry,
+  takeOutcome,
+  useOutboxEntry,
+  type OutgoingReply,
+  type SendOutcome,
+} from '~/routes/(app)/-components/outbox'
 import { AutoSaveBadge } from '~/routes/(app)/-components/AutoSaveBadge'
 import { useAutoSave } from '~/routes/(app)/-components/useAutoSave'
 import type { ConversationDetail } from '../-lib/get-conversation.fn'
@@ -44,11 +54,32 @@ export function ReplyForm({
   mediaUploadEnabled,
 }: Props) {
   const router = useRouter()
-  const [body, setBody] = useState(
-    latestDraft?.status === 'ready' ? (latestDraft.body ?? '') : '',
+  // #86: 送信の取り消し猶予と、送信中の返信
+  const undoable = useUndoableSend()
+  const outgoing = useOutboxEntry(conversationId)
+  const queued = undoable.secondsLeft !== null
+  const sending = outgoing?.status === 'sending'
+  const busy = sending || queued
+  const { isQueued } = undoable
+  const sendPending = useCallback(
+    () => isQueued() || getEntry(conversationId)?.status === 'sending',
+    [conversationId, isQueued],
   )
+  const [body, setBody] = useState(() => {
+    // 送信中の会話に戻ったときは、送っている内容を見せる
+    const entry = getEntry(conversationId)
+    if (entry?.status === 'sending') return entry.body
+    return latestDraft?.status === 'ready' ? (latestDraft.body ?? '') : ''
+  })
   const [draftStatus, setDraftStatus] = useState(latestDraft?.status ?? null)
-  const [sending, setSending] = useState(false)
+  // #86: 入力欄の内容を残すために、まだ反映していない下書き。ある間は自動保存しない
+  // (サーバーの新しい下書きを、入力欄の内容で上書きしない)
+  const [heldDraft, setHeldDraft] = useState<{ body: string; metricId?: string | null } | null>(
+    null,
+  )
+  const [newMessageNotice, setNewMessageNotice] = useState(false)
+  // 入力欄の内容を残している間は true。この間の下書きは、反映せず保持する
+  const keepTextRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   // 010: 添付 (画像) 状態
   const [attachment, setAttachment] = useState<Attachment | null>(null)
@@ -124,7 +155,12 @@ export function ReplyForm({
 
   // #116: 初期表示で下書きが入っている場合
   useEffect(() => {
-    if (latestDraft?.status === 'ready' && latestDraft.body) presentDraft(latestDraft.metricId)
+    const entry = getEntry(conversationId)
+    // 送信中・送信済みの返信がある間の下書きは、読み込み直す前の古いもの
+    const stale = entry?.status === 'sending' || entry?.status === 'sent'
+    if (latestDraft?.status === 'ready' && latestDraft.body && !stale) {
+      presentDraft(latestDraft.metricId)
+    }
     // 初回のみ。以降の差し替えは下の同期処理と handleDraftReady が扱う。
   }, [])
 
@@ -147,15 +183,31 @@ export function ReplyForm({
     }
     if (!latestDraft) {
       setDraftStatus(null)
+      setHeldDraft(null)
+      keepTextRef.current = false
       // No active draft to save to — any leftover badge is moot (#84).
       resetSave()
       return
     }
     if (latestDraft.status !== 'ready') {
       setDraftStatus(latestDraft.status)
+      setHeldDraft(null)
       // Draft left 'ready' (pending/failed) — the autosave target is gone, so
       // drop the badge instead of leaving a stale/dead one behind (#84).
       resetSave()
+      return
+    }
+    // 送信する内容や、残している内容を、届いた下書きで置き換えない。保持する下書きは最新にする
+    const keep =
+      keepTextRef.current ||
+      (latestInboundMessageId !== filledForInboundIdRef.current && sendPending())
+    if (keep) {
+      const differs = latestDraft.body !== bodyRef.current
+      keepTextRef.current = differs
+      setHeldDraft(differs ? { body: latestDraft.body, metricId: latestDraft.metricId } : null)
+      setDraftStatus('ready')
+      resetSave()
+      filledForInboundIdRef.current = latestInboundMessageId
       return
     }
     if (latestInboundMessageId === filledForInboundIdRef.current) return
@@ -197,11 +249,24 @@ export function ReplyForm({
   // #86: 破棄は確認してから。確認を出した時点の下書きを覚えておく
   const [discardTarget, setDiscardTarget] = useState<ConversationDetail['latest_draft'] | null>(null)
   const discardInboundIdRef = useRef<string | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const undoRef = useRef<HTMLButtonElement>(null)
+  const refocusTextRef = useRef(false)
+  // 猶予と送信が終わったら、消えた「取り消す」に代わって入力欄にフォーカスを戻す
+  useEffect(() => {
+    if (queued) {
+      undoRef.current?.focus()
+      refocusTextRef.current = true
+    } else if (!sending && refocusTextRef.current) {
+      refocusTextRef.current = false
+      if (document.activeElement === document.body) textareaRef.current?.focus()
+    }
+  }, [queued, sending])
   // 010: 送信可否。テキストも添付も無いときだけ不可 (§7 の M-3 緩和)。
   const hasReadyAttachment = attachment?.s3Key != null && uploadState === 'ready'
   const showAttachButton = mediaUploadEnabled && !isWindowClosed
   const sendDisabled =
-    isWindowClosed || sending || uploadState === 'uploading' || (!body.trim() && !hasReadyAttachment)
+    isWindowClosed || busy || uploadState === 'uploading' || (!body.trim() && !hasReadyAttachment)
 
   // A generation that failed (auto-batch terminal failure or auto timeout).
   // Surfaces the error message + keeps the regenerate button available so the
@@ -230,8 +295,14 @@ export function ReplyForm({
   }, [latestDraft?.status])
 
   const handleDraftReady = useCallback((draftBody: string, metricId?: string) => {
-    setBody(draftBody)
-    presentDraft(metricId)
+    if (sendPending() || keepTextRef.current) {
+      keepTextRef.current = true
+      setHeldDraft({ body: draftBody, metricId })
+    } else {
+      setHeldDraft(null)
+      setBody(draftBody)
+      presentDraft(metricId)
+    }
     setDraftStatus('ready')
     resetSave()
     // 005: regenerate success → clear instruction, re-enable button.
@@ -239,7 +310,7 @@ export function ReplyForm({
     setIsRegenerating(false)
     isRegeneratingRef.current = false
     regenStartBodyRef.current = ''
-  }, [resetSave, presentDraft])
+  }, [resetSave, presentDraft, sendPending])
 
   // 005: handle regenerate failure / timeout from DraftBanner.
   const handleRegenerateError = useCallback(
@@ -278,6 +349,8 @@ export function ReplyForm({
     // clobber the freshly generated draft (#84 cross-draft write).
     resetSave()
     regenStartBodyRef.current = bodyRef.current
+    setHeldDraft(null)
+    keepTextRef.current = false
     regenHadDraftRef.current = draftStatusRef.current === 'ready'
     setIsRegenerating(true)
     isRegeneratingRef.current = true
@@ -313,6 +386,8 @@ export function ReplyForm({
 
   const handleBodyChange = (val: string) => {
     setBody(val)
+    setNewMessageNotice(false)
+    if (heldDraft) return
     // Nothing to persist without an active draft — the badge only renders inside
     // the ready-draft header anyway.
     if (draftStatusRef.current !== 'ready') return
@@ -417,64 +492,144 @@ export function ReplyForm({
     [conversationId],
   )
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault()
-    const hasReadyAttachment = attachment?.s3Key != null && uploadState === 'ready'
-    if (isWindowClosed || sending || uploadState === 'uploading') return
-    if (!body.trim() && !hasReadyAttachment) return
-
-    setSending(true)
-    setError(null)
-
+  const deliver = async (
+    data: Parameters<typeof sendReplyFn>[0]['data'],
+    reply: OutgoingReply,
+  ) => {
+    // 会話を移っても送信は続くので、状況は画面の外 (outbox) に置く
+    beginSend(reply)
+    let outcome: SendOutcome
     try {
-      const result = await sendReplyFn({
-        data: {
-          conversationId,
-          body,
-          ...(hasReadyAttachment ? { attachment: { s3Key: attachment!.s3Key! } } : {}),
-          ...(metricIdRef.current ? { draftMetricId: metricIdRef.current } : {}),
-        },
-      })
+      const result = await sendReplyFn({ data })
       if (result.ok) {
-        clearPresented()
-        resetSave()
-        setBody('')
-        setDraftStatus(null)
-        setFeedback(null)
-        clearAttachment()
-        await router.invalidate()
+        outcome = { status: 'sent' }
       } else {
-        // 010: 部分失敗 (テキストは届いたが画像が失敗)。テキストは二重送信を防ぐため
-        // 入力欄をクリアし、添付は ready のまま残して「画像だけ再送」できるようにする (§7 低-5)。
+        // 010: 部分失敗 (テキストは届いたが画像が失敗)。
         const textSent = result.parts?.some((p) => p.kind === 'text' && p.ok) ?? false
         const imageFailed = result.parts?.some((p) => p.kind === 'image' && !p.ok) ?? false
-        if (textSent && imageFailed) {
-          clearPresented()
-          setBody('')
-          setDraftStatus(null)
-          resetSave()
-          setError(m.thread_attach_partial_failure())
-          // 送信済みテキストのバブルを反映 (添付ローカル状態は key 固定で保持される)
-          await router.invalidate()
-        } else {
-          const errorMessages: Record<string, string> = {
-            outside_window: m.reply_error_outside_window(),
-            token_expired: m.reply_error_token_expired(),
-            meta_error: m.reply_error_meta_failed(),
-            validation_failed: m.reply_error_validation_failed(),
-          }
-          setError(
-            result.details === 'unrestored_placeholder'
-              ? m.reply_error_placeholder()
-              : (errorMessages[result.error] ?? m.reply_error_generic()),
-          )
+        const errorMessages: Record<string, string> = {
+          outside_window: m.reply_error_outside_window(),
+          token_expired: m.reply_error_token_expired(),
+          meta_error: m.reply_error_meta_failed(),
+          validation_failed: m.reply_error_validation_failed(),
         }
+        const textFailed = result.parts?.some((p) => p.kind === 'text' && !p.ok) ?? false
+        const imageSent = result.parts?.some((p) => p.kind === 'image' && p.ok) ?? false
+        outcome =
+          textSent && imageFailed
+            ? { status: 'partial', message: m.thread_attach_partial_failure() }
+            : textFailed && imageSent
+              ? { status: 'text_failed', message: m.thread_attach_text_failure() }
+              : {
+                status: 'failed',
+                message:
+                  result.details === 'unrestored_placeholder'
+                    ? m.reply_error_placeholder()
+                    : (errorMessages[result.error] ?? m.reply_error_generic()),
+              }
       }
     } catch {
-      setError(m.reply_error_send_failed())
-    } finally {
-      setSending(false)
+      outcome = { status: 'failed', message: m.reply_error_send_failed() }
     }
+    finishSend(reply.conversationId, outcome)
+    // 送信済みのバブルを反映
+    if (outcome.status !== 'failed') void router.invalidate()
+  }
+
+  // 送信の結果を、表示中の返信欄に反映する (押した返信欄とは限らない)
+  useEffect(() => {
+    const result = takeOutcome(conversationId)
+    if (!result) return
+    const clearText = () => {
+      clearPresented()
+      resetSave()
+      setBody('')
+      setDraftStatus(null)
+      setHeldDraft(null)
+      keepTextRef.current = false
+    }
+    // 一部でも届いた送信は、下書きを消す。新しい受信向けの下書きも消えることがあるので知らせる
+    if (result.status !== 'failed') {
+      setNewMessageNotice(result.inboundId !== latestInboundMessageId)
+    }
+    if (result.status === 'sent') {
+      // 読み込み直す前の古い下書きが入っている場合も消す。別の内容なら残す
+      if (bodyRef.current === result.body || bodyRef.current === result.draftBody) clearText()
+      setError(null)
+      setFeedback(null)
+      clearAttachment()
+      return
+    }
+    setError(result.message)
+    // 010: 部分失敗では、テキストは二重送信を防ぐため消し、画像だけ再送できるようにする
+    if (result.status === 'partial') {
+      clearText()
+    } else if (result.body && bodyRef.current !== result.body) {
+      // 離れている間に届いた下書きは、後から選べるように残す
+      if (bodyRef.current && bodyRef.current !== result.draftBody) {
+        keepTextRef.current = true
+        setHeldDraft({ body: bodyRef.current, metricId: metricIdRef.current })
+      }
+      setBody(result.body)
+    }
+    if (result.status === 'text_failed') {
+      // 画像は送信済みなので、もう一度送らないように外す
+      clearAttachment()
+    } else if (result.attachment && !attachment) {
+      const { file, contentType, s3Key } = result.attachment
+      setAttachment({ file, contentType, s3Key, previewUrl: URL.createObjectURL(file) })
+      setUploadState('ready')
+    }
+    // 結果が変わったときだけ反映する
+  }, [outgoing])
+
+  // #86: 押した時点の内容を控えて、猶予の後に送る (それまでは取り消せる)
+  const handleSubmit = () => {
+    const readyKey = uploadState === 'ready' ? (attachment?.s3Key ?? null) : null
+    if (isWindowClosed || uploadState === 'uploading' || sendPending()) return
+    if (!body.trim() && readyKey === null) return
+
+    setError(null)
+    setNewMessageNotice(false)
+    const data = {
+      conversationId,
+      body,
+      ...(readyKey !== null ? { attachment: { s3Key: readyKey } } : {}),
+      ...(metricIdRef.current ? { draftMetricId: metricIdRef.current } : {}),
+    }
+    const reply: OutgoingReply = {
+      conversationId,
+      customerName: conversation.customer_name ?? conversation.customer_psid,
+      body,
+      draftBody: latestDraft?.body ?? '',
+      inboundId: latestInboundMessageId,
+      attachment:
+        attachment && readyKey !== null
+          ? { file: attachment.file, contentType: attachment.contentType, s3Key: readyKey }
+          : null,
+    }
+    undoable.start(() => void deliver(data, reply))
+  }
+
+  const handleUndoSend = () => undoable.cancel()
+
+  // 保持した下書きは使わず、入力中の内容を下書きとして保存する
+  const keepOwnText = () => {
+    keepTextRef.current = false
+    setHeldDraft(null)
+    if (draftStatusRef.current === 'ready') scheduleSave()
+    textareaRef.current?.focus()
+  }
+
+  const applyHeldDraft = (draft: NonNullable<typeof heldDraft>) => {
+    keepTextRef.current = false
+    setHeldDraft(null)
+    setBody(draft.body)
+    presentDraft(draft.metricId)
+    setDraftStatus('ready')
+    resetSave()
+    setError(null)
+    textareaRef.current?.focus()
   }
 
   const discardDraft = () => {
@@ -674,11 +829,12 @@ export function ReplyForm({
         {/* Textarea */}
         <div style={{ padding: '10px 14px' }}>
           <textarea
+            ref={textareaRef}
             value={body}
             onChange={(e) => handleBodyChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={m.reply_placeholder()}
-            disabled={isWindowClosed || sending}
+            disabled={isWindowClosed || busy}
             aria-label={m.reply_body_label()}
             rows={4}
             style={{
@@ -740,6 +896,7 @@ export function ReplyForm({
               <button
                 type="button"
                 onClick={clearAttachment}
+                disabled={busy}
                 aria-label={m.thread_attach_remove()}
                 style={{
                   position: 'absolute',
@@ -760,6 +917,87 @@ export function ReplyForm({
                 <XIcon size={11} />
               </button>
             </div>
+          </div>
+        )}
+
+        {/* #86: 入力欄の内容を残して、届いた下書きは選んでから反映する */}
+        {heldDraft && !busy && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              margin: '0 14px 8px',
+              fontSize: 12,
+              color: 'var(--color-ink-3)',
+            }}
+          >
+            <span role="status">{m.reply_held_draft()}</span>
+            <button
+              type="button"
+              onClick={() => applyHeldDraft(heldDraft)}
+              style={{ fontWeight: 600, textDecoration: 'underline', cursor: 'pointer' }}
+            >
+              {m.reply_held_draft_use()}
+            </button>
+            <button
+              type="button"
+              onClick={keepOwnText}
+              style={{ textDecoration: 'underline', cursor: 'pointer' }}
+            >
+              {m.reply_held_draft_keep()}
+            </button>
+          </div>
+        )}
+        {newMessageNotice && (
+          <div
+            role="status"
+            style={{ margin: '0 14px 8px', fontSize: 12, color: 'var(--color-ink-3)' }}
+          >
+            {m.reply_sent_new_message()}
+          </div>
+        )}
+
+        {/* #86: 送信の取り消し猶予 */}
+        {queued && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              margin: '0 14px 8px',
+              padding: '7px 10px',
+              background: 'var(--color-primary-soft)',
+              borderRadius: 6,
+              fontSize: 12.5,
+              color: 'var(--color-primary-ink)',
+            }}
+          >
+            <span role="status">{m.reply_send_pending()}</span>
+            {/* 毎秒の読み上げを避ける */}
+            <span aria-hidden="true">
+              {m.reply_send_seconds_left({ seconds: String(undoable.secondsLeft) })}
+            </span>
+            <button
+              ref={undoRef}
+              type="button"
+              aria-describedby="reply-send-hint"
+              onClick={handleUndoSend}
+              style={{
+                marginLeft: 'auto',
+                padding: '5px 12px',
+                borderRadius: 6,
+                fontWeight: 600,
+                background: 'var(--color-bg-raised)',
+                border: '1px solid var(--color-line)',
+                cursor: 'pointer',
+              }}
+            >
+              {m.reply_send_undo()}
+            </button>
+            <span id="reply-send-hint" hidden>
+              {m.reply_send_undo_hint()}
+            </span>
           </div>
         )}
 
@@ -787,7 +1025,7 @@ export function ReplyForm({
             <button
               type="button"
               onClick={() => void handleRegenerateClick()}
-              disabled={isRegenerating}
+              disabled={isRegenerating || busy}
               style={{
                 padding: '5px 10px',
                 borderRadius: 6,
@@ -808,7 +1046,7 @@ export function ReplyForm({
             generation failed (retry button). */}
         <div style={{ padding: '0 14px 6px' }}>
           <RegeneratePanel
-            isVisible={hasDraft || hasFailed}
+            isVisible={(hasDraft || hasFailed) && !queued}
             isRegenerating={isRegenerating}
             instruction={instruction}
             onInstructionChange={setInstruction}
@@ -826,7 +1064,7 @@ export function ReplyForm({
             borderTop: '1px solid var(--color-line)',
           }}
         >
-          {(hasDraft || hasFailed) && (
+          {(hasDraft || hasFailed) && !queued && !heldDraft && (
             <button
               onClick={() => {
                 discardInboundIdRef.current = latestInboundMessageId
@@ -869,7 +1107,7 @@ export function ReplyForm({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={sending || uploadState === 'uploading' || attachment !== null}
+                  disabled={busy || uploadState === 'uploading' || attachment !== null}
                   aria-label={m.thread_attach_image()}
                   title={m.thread_attach_image()}
                   style={{
@@ -881,8 +1119,8 @@ export function ReplyForm({
                     color: 'var(--color-ink-3)',
                     background: 'transparent',
                     border: '1px solid var(--color-line)',
-                    cursor: sending || uploadState === 'uploading' || attachment !== null ? 'not-allowed' : 'pointer',
-                    opacity: sending || uploadState === 'uploading' || attachment !== null ? 0.5 : 1,
+                    cursor: busy || uploadState === 'uploading' || attachment !== null ? 'not-allowed' : 'pointer',
+                    opacity: busy || uploadState === 'uploading' || attachment !== null ? 0.5 : 1,
                     transition: 'all 120ms',
                   }}
                 >
