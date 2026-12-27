@@ -11,6 +11,8 @@ import { markDraftPresentedFn, rateDraftFn } from '../-lib/draft-metric.fn'
 import { DraftBanner } from './DraftBanner'
 import { ConfirmDialog } from '~/components/ui/confirm-dialog'
 import { RegeneratePanel } from './RegeneratePanel'
+import { useUndoableSend } from './useUndoableSend'
+import { reportSendFailure } from '~/routes/(app)/-components/send-failures'
 import { AutoSaveBadge } from '~/routes/(app)/-components/AutoSaveBadge'
 import { useAutoSave } from '~/routes/(app)/-components/useAutoSave'
 import type { ConversationDetail } from '../-lib/get-conversation.fn'
@@ -197,11 +199,32 @@ export function ReplyForm({
   // #86: 破棄は確認してから。確認を出した時点の下書きを覚えておく
   const [discardTarget, setDiscardTarget] = useState<ConversationDetail['latest_draft'] | null>(null)
   const discardInboundIdRef = useRef<string | null>(null)
+  // #86: 送信の取り消し猶予。待っている間は、内容を変える操作を止める
+  const undoable = useUndoableSend()
+  const queued = undoable.secondsLeft !== null
+  const busy = sending || queued
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const undoRef = useRef<HTMLButtonElement>(null)
+  const refocusTextRef = useRef(false)
+  useEffect(() => {
+    if (queued) undoRef.current?.focus()
+    else if (refocusTextRef.current) {
+      refocusTextRef.current = false
+      textareaRef.current?.focus()
+    }
+  }, [queued])
   // 010: 送信可否。テキストも添付も無いときだけ不可 (§7 の M-3 緩和)。
   const hasReadyAttachment = attachment?.s3Key != null && uploadState === 'ready'
   const showAttachButton = mediaUploadEnabled && !isWindowClosed
   const sendDisabled =
-    isWindowClosed || sending || uploadState === 'uploading' || (!body.trim() && !hasReadyAttachment)
+    isWindowClosed || busy || uploadState === 'uploading' || (!body.trim() && !hasReadyAttachment)
 
   // A generation that failed (auto-batch terminal failure or auto timeout).
   // Surfaces the error message + keeps the regenerate button available so the
@@ -417,24 +440,20 @@ export function ReplyForm({
     [conversationId],
   )
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault()
-    const hasReadyAttachment = attachment?.s3Key != null && uploadState === 'ready'
-    if (isWindowClosed || sending || uploadState === 'uploading') return
-    if (!body.trim() && !hasReadyAttachment) return
-
+  const deliver = async (data: Parameters<typeof sendReplyFn>[0]['data']) => {
+    // 猶予の後で失敗する。会話を離れていたら、画面全体の通知で伝える
+    const fail = (message: string) => {
+      setError(message)
+      if (mountedRef.current) return
+      reportSendFailure({
+        conversationId,
+        customerName: conversation.customer_name ?? conversation.customer_psid,
+      })
+    }
     setSending(true)
-    setError(null)
 
     try {
-      const result = await sendReplyFn({
-        data: {
-          conversationId,
-          body,
-          ...(hasReadyAttachment ? { attachment: { s3Key: attachment!.s3Key! } } : {}),
-          ...(metricIdRef.current ? { draftMetricId: metricIdRef.current } : {}),
-        },
-      })
+      const result = await sendReplyFn({ data })
       if (result.ok) {
         clearPresented()
         resetSave()
@@ -453,7 +472,7 @@ export function ReplyForm({
           setBody('')
           setDraftStatus(null)
           resetSave()
-          setError(m.thread_attach_partial_failure())
+          fail(m.thread_attach_partial_failure())
           // 送信済みテキストのバブルを反映 (添付ローカル状態は key 固定で保持される)
           await router.invalidate()
         } else {
@@ -463,7 +482,7 @@ export function ReplyForm({
             meta_error: m.reply_error_meta_failed(),
             validation_failed: m.reply_error_validation_failed(),
           }
-          setError(
+          fail(
             result.details === 'unrestored_placeholder'
               ? m.reply_error_placeholder()
               : (errorMessages[result.error] ?? m.reply_error_generic()),
@@ -471,10 +490,31 @@ export function ReplyForm({
         }
       }
     } catch {
-      setError(m.reply_error_send_failed())
+      fail(m.reply_error_send_failed())
     } finally {
       setSending(false)
     }
+  }
+
+  // #86: 押した時点の内容を控えて、猶予の後に送る (それまでは取り消せる)
+  const handleSubmit = () => {
+    const hasReadyAttachment = attachment?.s3Key != null && uploadState === 'ready'
+    if (isWindowClosed || sending || uploadState === 'uploading' || undoable.isQueued()) return
+    if (!body.trim() && !hasReadyAttachment) return
+
+    setError(null)
+    const data = {
+      conversationId,
+      body,
+      ...(hasReadyAttachment ? { attachment: { s3Key: attachment!.s3Key! } } : {}),
+      ...(metricIdRef.current ? { draftMetricId: metricIdRef.current } : {}),
+    }
+    undoable.start(() => void deliver(data))
+  }
+
+  const handleUndoSend = () => {
+    refocusTextRef.current = true
+    undoable.cancel()
   }
 
   const discardDraft = () => {
@@ -674,11 +714,12 @@ export function ReplyForm({
         {/* Textarea */}
         <div style={{ padding: '10px 14px' }}>
           <textarea
+            ref={textareaRef}
             value={body}
             onChange={(e) => handleBodyChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={m.reply_placeholder()}
-            disabled={isWindowClosed || sending}
+            disabled={isWindowClosed || busy}
             aria-label={m.reply_body_label()}
             rows={4}
             style={{
@@ -740,6 +781,7 @@ export function ReplyForm({
               <button
                 type="button"
                 onClick={clearAttachment}
+                disabled={busy}
                 aria-label={m.thread_attach_remove()}
                 style={{
                   position: 'absolute',
@@ -760,6 +802,45 @@ export function ReplyForm({
                 <XIcon size={11} />
               </button>
             </div>
+          </div>
+        )}
+
+        {/* #86: 送信の取り消し猶予 */}
+        {queued && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              margin: '0 14px 8px',
+              padding: '7px 10px',
+              background: 'var(--color-primary-soft)',
+              borderRadius: 6,
+              fontSize: 12.5,
+              color: 'var(--color-primary-ink)',
+            }}
+          >
+            <span role="status">{m.reply_send_pending()}</span>
+            {/* 毎秒の読み上げを避ける */}
+            <span aria-hidden="true">
+              {m.reply_send_seconds_left({ seconds: String(undoable.secondsLeft) })}
+            </span>
+            <button
+              ref={undoRef}
+              type="button"
+              onClick={handleUndoSend}
+              style={{
+                marginLeft: 'auto',
+                padding: '5px 12px',
+                borderRadius: 6,
+                fontWeight: 600,
+                background: 'var(--color-bg-raised)',
+                border: '1px solid var(--color-line)',
+                cursor: 'pointer',
+              }}
+            >
+              {m.reply_send_undo()}
+            </button>
           </div>
         )}
 
@@ -787,7 +868,7 @@ export function ReplyForm({
             <button
               type="button"
               onClick={() => void handleRegenerateClick()}
-              disabled={isRegenerating}
+              disabled={isRegenerating || busy}
               style={{
                 padding: '5px 10px',
                 borderRadius: 6,
@@ -808,7 +889,7 @@ export function ReplyForm({
             generation failed (retry button). */}
         <div style={{ padding: '0 14px 6px' }}>
           <RegeneratePanel
-            isVisible={hasDraft || hasFailed}
+            isVisible={(hasDraft || hasFailed) && !queued}
             isRegenerating={isRegenerating}
             instruction={instruction}
             onInstructionChange={setInstruction}
@@ -826,7 +907,7 @@ export function ReplyForm({
             borderTop: '1px solid var(--color-line)',
           }}
         >
-          {(hasDraft || hasFailed) && (
+          {(hasDraft || hasFailed) && !queued && (
             <button
               onClick={() => {
                 discardInboundIdRef.current = latestInboundMessageId
@@ -869,7 +950,7 @@ export function ReplyForm({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={sending || uploadState === 'uploading' || attachment !== null}
+                  disabled={busy || uploadState === 'uploading' || attachment !== null}
                   aria-label={m.thread_attach_image()}
                   title={m.thread_attach_image()}
                   style={{
@@ -881,8 +962,8 @@ export function ReplyForm({
                     color: 'var(--color-ink-3)',
                     background: 'transparent',
                     border: '1px solid var(--color-line)',
-                    cursor: sending || uploadState === 'uploading' || attachment !== null ? 'not-allowed' : 'pointer',
-                    opacity: sending || uploadState === 'uploading' || attachment !== null ? 0.5 : 1,
+                    cursor: busy || uploadState === 'uploading' || attachment !== null ? 'not-allowed' : 'pointer',
+                    opacity: busy || uploadState === 'uploading' || attachment !== null ? 0.5 : 1,
                     transition: 'all 120ms',
                   }}
                 >

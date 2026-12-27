@@ -139,5 +139,11 @@
   "reply_discard_confirm_title": "下書きを破棄しますか？",
   "reply_discard_confirm_description": "入力欄の内容も消えます。元に戻せません。",
   "reply_discard_confirm_action": "破棄する",
-  "common_cancel": "キャンセル"
+  "common_cancel": "キャンセル",
+  "reply_send_pending": "まもなく送信します",
+  "reply_send_undo": "取り消す",
+  "send_failed_notice": "{name} さんへの返信を送信できませんでした。会話を開いて確認してください。",
+  "send_failed_open": "会話を開く",
+  "common_close": "閉じる",
+  "reply_send_seconds_left": "あと {seconds} 秒"
 }

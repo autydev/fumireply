@@ -1,5 +1,6 @@
 import { createFileRoute, Outlet, Link, useRouter, useLocation, redirect } from '@tanstack/react-router'
 import { TokenStatusBanner } from './-components/TokenStatusBanner'
+import { SendFailureNotice } from './-components/SendFailureNotice'
 import { LanguageToggle } from './-components/LanguageToggle'
 import { logoutFn } from '~/server/fns/logout.fn'
 import { checkConnectedPagesFn } from './onboarding/connect-page/-lib/check-connected-pages.fn'
@@ -46,6 +47,7 @@ function AppLayout() {
         <Sidebar />
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
           <TokenStatusBanner />
+          <SendFailureNotice />
           <Outlet />
         </div>
       </div>
