@@ -22,7 +22,7 @@ vi.mock('~/server/db/with-tenant', () => ({
 
 const mockWithTenant = vi.fn()
 
-const META_SEND_URL = 'https://graph.facebook.com/v19.0/me/messages'
+const META_SEND_URL = 'https://graph.facebook.com/v27.0/me/messages'
 
 const TENANT_ID  = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const USER_ID    = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'

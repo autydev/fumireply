@@ -1,6 +1,6 @@
 import { SEND_MIN_ATTEMPT_MS } from '~/lib/media-constants'
 
-const META_API_BASE = 'https://graph.facebook.com/v19.0'
+const META_API_BASE = 'https://graph.facebook.com/v27.0'
 const TIMEOUT_MS = 5000
 const MAX_RETRIES = 3
 

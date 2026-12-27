@@ -6,7 +6,7 @@ import { setupServer } from 'msw/node'
 import { sendMessengerReply } from './messenger'
 import { SEND_MIN_ATTEMPT_MS } from '~/lib/media-constants'
 
-const META_MESSAGES_URL = 'https://graph.facebook.com/v19.0/me/messages'
+const META_MESSAGES_URL = 'https://graph.facebook.com/v27.0/me/messages'
 
 const server = setupServer()
 

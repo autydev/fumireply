@@ -33,7 +33,7 @@ export type FbSdk = {
   getLoginStatus: (callback: (response: FbLoginResponse) => void) => void
 }
 
-const SDK_VERSION = 'v19.0'
+const SDK_VERSION = 'v27.0'
 const SDK_SRC = 'https://connect.facebook.net/en_US/sdk.js'
 
 let loaderPromise: Promise<FbSdk> | null = null
