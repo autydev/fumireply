@@ -124,6 +124,32 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
     await run()
     expect(await sql`select id from draft_metrics`).toHaveLength(0)
   })
+  // #85
+  it('再生成の失敗: 本文があれば ready のまま残し、なければ failed にする', async () => {
+    const regenerate = () =>
+      handler(
+        {
+          Records: [
+            {
+              messageId: 'm',
+              body: JSON.stringify({ jobType: 'draft', conversationId: CONV, triggerType: 'regenerate' }),
+              attributes: { ApproximateReceiveCount: '1' },
+            },
+          ],
+        } as unknown as SQSEvent,
+        {} as never,
+        () => {},
+      )
+    create.mockRejectedValue(Object.assign(new Error('bad'), { status: 400 }))
+
+    await regenerate()
+    expect(await draft()).toEqual({ status: 'failed', body: null })
+
+    await sql`update ai_drafts set status = 'pending', body = 'previous'`
+    await regenerate()
+    expect(await draft()).toEqual({ status: 'ready', body: 'previous' })
+  })
+
   // 外部 (Messenger アプリなど) から返信済みの場合。以降のテストに影響するので最後に置く
   it('返信対象がなく破棄するときは、failed の下書きも含めてハッシュを消す', async () => {
     await sql`delete from draft_metrics`

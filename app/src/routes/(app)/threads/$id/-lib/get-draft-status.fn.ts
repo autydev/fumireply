@@ -36,7 +36,8 @@ export const getDraftStatusFn = createServerFn({ method: 'POST' })
         .where(
           and(
             eq(aiDrafts.conversationId, data.conversationId),
-            inArray(aiDrafts.status, ['pending', 'ready']),
+            // #85: failed も返す。返さないと、生成の失敗が「下書きなし」に見える。
+            inArray(aiDrafts.status, ['pending', 'ready', 'failed']),
           ),
         )
         .orderBy(desc(aiDrafts.createdAt))

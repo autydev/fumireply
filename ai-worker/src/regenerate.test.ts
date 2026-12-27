@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SQSEvent } from 'aws-lambda'
 
@@ -221,6 +223,12 @@ function buildWriteTx() {
   }
 }
 
+// #85: 再生成の失敗は、本文があれば ready、なければ failed にする式で書く (動きは実 DB のテスト)
+function expectKeepBodyVisible(status: unknown) {
+  const { sql } = new PgDialect().sqlToQuery(status as SQL)
+  expect(sql).toContain("then 'failed' else 'ready' end")
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   mockSsm.mockResolvedValue(API_KEY)
@@ -375,7 +383,7 @@ describe('regenerate: failure path keeps body', () => {
     await handler(makeSqsEvent(regenJob()), {} as never, () => {})
 
     const setArg = setMock.mock.calls[0][0]
-    expect(setArg.status).toBe('ready')
+    expectKeepBodyVisible(setArg.status)
     // status 400 → bad_request per anthropic error mapping in handler
     expect(setArg.error).toBe('bad_request')
     expect(setArg).not.toHaveProperty('body')
@@ -397,7 +405,7 @@ describe('regenerate: 008 outer catch — final receive keeps body (INV-3)', () 
 
     expect(mockAnthropicCreate).not.toHaveBeenCalled()
     const setArg = setMock.mock.calls[0][0]
-    expect(setArg.status).toBe('ready')
+    expectKeepBodyVisible(setArg.status)
     expect(setArg.error).toBe('internal_error')
     expect(setArg).not.toHaveProperty('body')
     expect(setArg).not.toHaveProperty('model')

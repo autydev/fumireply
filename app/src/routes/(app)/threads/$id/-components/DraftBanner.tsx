@@ -13,7 +13,7 @@ const MAX_POLL_MS = 60_000
 const REGENERATE_MAX_POLL_MS = 90_000
 
 type Mode = 'auto' | 'regenerate'
-type ErrorReason = 'timeout' | 'regenerate_failed'
+type ErrorReason = 'timeout' | 'generate_failed' | 'regenerate_failed'
 
 export function DraftBanner({
   conversationId,
@@ -82,10 +82,10 @@ export function DraftBanner({
           }
           setVisible(false)
         } else if (result.status === 'failed') {
-          // Auto-batch failure path (#004 behavior). No error toast here — the
-          // banner just disappears.
+          // #85: 本文のない下書きの生成失敗 (自動生成と、その再試行)。親に伝える。
           stopPolling()
           setVisible(false)
+          onError?.('generate_failed')
         }
       } catch {
         // keep polling
