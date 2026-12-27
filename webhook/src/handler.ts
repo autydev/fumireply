@@ -1,4 +1,8 @@
-import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
+import type {
+  APIGatewayProxyEventV2,
+  APIGatewayProxyStructuredResultV2,
+  SQSEvent,
+} from 'aws-lambda'
 import { createDecipheriv } from 'node:crypto'
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs'
 import { and, eq, inArray, sql } from 'drizzle-orm'
@@ -92,15 +96,15 @@ const messagingEventSchema = z.object({
   read: z.unknown().optional(),
 })
 
+// #114: 1 件の不正で全イベントを落とさないよう、entry と messaging は個別に検証する。
 const entrySchema = z.object({
   id: z.string(),
-  time: z.number(),
-  messaging: z.array(messagingEventSchema).default([]),
+  messaging: z.array(z.unknown()).default([]),
 })
 
 const webhookPayloadSchema = z.object({
   object: z.literal('page'),
-  entry: z.array(entrySchema),
+  entry: z.array(z.unknown()),
 })
 
 type MessagingEvent = z.infer<typeof messagingEventSchema>
@@ -117,7 +121,7 @@ const STORABLE_ATTACHMENT_TYPES: ReadonlySet<MessageAttachment['type']> = new Se
 // 短い即時リトライのみ行う (spec Q2: 最大 2 回再試行 = 計 3 試行)。
 const ATTACHMENT_RETRY_DELAYS_MS = [200, 500]
 
-// 009: メディア処理全体の時間予算。Lambda timeout 20s の内側で必ずメッセージ INSERT に
+// 009: メディア処理全体の時間予算。Lambda timeout の内側で必ずメッセージ INSERT に
 // 到達させるための上限 (FR-003)。予算を使い切ったら残りの添付は time_budget_exceeded で
 // 「取得不可」確定し、取り込みを続行する。1 試行あたりの fetch timeout も残予算でクランプする。
 const MEDIA_TOTAL_BUDGET_MS = 12_000
@@ -275,7 +279,7 @@ async function fetchAndStoreAttachment(
 // 009: 全添付の保存を逐次実行し、messages.attachments に入れる値を確定する。
 // メッセージ INSERT の成否とは独立 — ここでの失敗は s3Key: null に落ちるだけで
 // 呼び出し側の取り込みは必ず続行される (FR-003)。処理全体で MEDIA_TOTAL_BUDGET_MS の
-// 時間予算を共有し、Lambda timeout (20s) 前に必ず INSERT へ到達する。
+// 時間予算を共有し、Lambda timeout 前に必ず INSERT へ到達する。
 // conversationId が null のとき (MEDIA_BUCKET_NAME 未設定) は保存対象をすべて
 // bucket_not_configured で記録する。
 async function resolveAttachments(
@@ -354,6 +358,7 @@ async function processMessagingEvent(
   tenantId: string,
   pageUuid: string,
   pageAccessTokenEncrypted: Buffer,
+  isRetry: boolean,
 ): Promise<{ messageId: string; conversationId: string } | null> {
   const msg = event.message
   if (!msg) return null
@@ -474,14 +479,39 @@ async function processMessagingEvent(
 
     const newMsg = inserted[0]
     if (!newMsg) {
+      // #114: 前回の処理が INSERT 後・下書き投入前に失敗した場合の回復。再試行時に
+      // 限り、下書きが pending のままなら投入し直す (worker は重複ジョブを許容する)。
+      if (isRetry && messageType === 'text') {
+        const [pending] = await tx
+          .select({ id: aiDrafts.id })
+          .from(aiDrafts)
+          .where(and(eq(aiDrafts.conversationId, conv.id), eq(aiDrafts.status, 'pending')))
+          .limit(1)
+        if (pending) {
+          const [existing] = await tx
+            .select({ id: messages.id })
+            .from(messages)
+            .where(eq(messages.metaMessageId, mid))
+            .limit(1)
+          if (existing) {
+            return {
+              conversationId: conv.id,
+              newMessageId: existing.id,
+              needsNameFetch: !conv.customerName,
+            }
+          }
+        }
+      }
       return { conversationId: conv.id, newMessageId: null, needsNameFetch: !conv.customerName }
     }
 
     await tx
       .update(conversations)
       .set({
-        lastInboundAt: new Date(ts),
-        lastMessageAt: new Date(ts),
+        // #114: Meta は配信順を保証せず、キュー経由の処理も順不同になりうるので
+        // 新しい値のときだけ進める (GREATEST は NULL を無視する)。
+        lastInboundAt: sql`GREATEST(${conversations.lastInboundAt}, ${new Date(ts).toISOString()}::timestamptz)`,
+        lastMessageAt: sql`GREATEST(${conversations.lastMessageAt}, ${new Date(ts).toISOString()}::timestamptz)`,
         unreadCount: sql`${conversations.unreadCount} + 1`,
       })
       .where(eq(conversations.id, conv.id))
@@ -602,34 +632,69 @@ async function handleGet(
   return { statusCode: 200, body: challenge }
 }
 
-async function handlePost(
-  event: APIGatewayProxyEventV2,
-): Promise<APIGatewayProxyStructuredResultV2> {
-  const rawBody = event.isBase64Encoded
-    ? Buffer.from(event.body ?? '', 'base64').toString('utf-8')
-    : (event.body ?? '')
+// #114: SQS の 1 メッセージ上限 (Terraform の既定 256KB) に収める余裕を持った値。
+const INGEST_MAX_BYTES = 240_000
 
-  const sigHeader =
-    event.headers['x-hub-signature-256'] ?? event.headers['X-Hub-Signature-256'] ?? ''
-
-  const ssmPrefix = env.SSM_PATH_PREFIX.replace(/\/$/, '')
-  const appSecret = await getSsmParameter(`${ssmPrefix}/meta/app-secret`)
-
-  if (!verifySignature(rawBody, sigHeader, appSecret)) {
-    console.error('signature_invalid')
-    return { statusCode: 401, body: 'Invalid signature' }
-  }
+// 受信ボディをキューに入る大きさへ分ける。通常はそのまま 1 件 (再シリアライズしない)。
+// 超える場合だけ messaging イベント単位で詰め直す (署名は分割前に検証済み)。
+export function splitForQueue(rawBody: string, maxBytes = INGEST_MAX_BYTES): string[] {
+  if (Buffer.byteLength(rawBody) <= maxBytes) return [rawBody]
 
   let payload: z.infer<typeof webhookPayloadSchema>
   try {
     payload = webhookPayloadSchema.parse(JSON.parse(rawBody))
   } catch (err) {
     console.error('parse_error', err)
-    return { statusCode: 200, body: 'EVENT_RECEIVED' }
+    return []
   }
 
-  for (const entry of payload.entry) {
-    const pageId = entry.id
+  const bodies: string[] = []
+  for (const rawEntry of payload.entry) {
+    const entry = entrySchema.safeParse(rawEntry)
+    if (!entry.success) {
+      console.warn({ event: 'webhook_entry_invalid' })
+      continue
+    }
+    const wrap = (events: unknown[]) =>
+      JSON.stringify({ object: 'page', entry: [{ id: entry.data.id, messaging: events }] })
+    let chunk: unknown[] = []
+    for (const msgEvent of entry.data.messaging) {
+      if (chunk.length > 0 && Buffer.byteLength(wrap([...chunk, msgEvent])) > maxBytes) {
+        bodies.push(wrap(chunk))
+        chunk = []
+      }
+      chunk.push(msgEvent)
+    }
+    if (chunk.length > 0) bodies.push(wrap(chunk))
+  }
+  return bodies
+}
+
+interface ProcessResult {
+  // イベント処理が例外になった場合の最初の例外
+  error: unknown
+  draftEnqueueFailed: boolean
+}
+
+// 検証済みの受信ボディを処理する。1 件の失敗は記録して残りを続ける。
+async function processPayload(rawBody: string, isRetry: boolean): Promise<ProcessResult> {
+  const outcome: ProcessResult = { error: undefined, draftEnqueueFailed: false }
+
+  let payload: z.infer<typeof webhookPayloadSchema>
+  try {
+    payload = webhookPayloadSchema.parse(JSON.parse(rawBody))
+  } catch (err) {
+    console.error('parse_error', err)
+    return outcome
+  }
+
+  for (const rawEntry of payload.entry) {
+    const entry = entrySchema.safeParse(rawEntry)
+    if (!entry.success) {
+      console.warn({ event: 'webhook_entry_invalid' })
+      continue
+    }
+    const pageId = entry.data.id
 
     const dbAdmin = await getDbAdmin()
     const rows = await dbAdmin
@@ -647,10 +712,28 @@ async function handlePost(
       continue
     }
 
-    for (const msgEvent of entry.messaging) {
-      const result = await processMessagingEvent(msgEvent, page.tenantId, page.id, page.pageAccessTokenEncrypted)
+    for (const rawEvent of entry.data.messaging) {
+      const msgEvent = messagingEventSchema.safeParse(rawEvent)
+      if (!msgEvent.success) {
+        // 本文などの値は出さず、どの項目が不正かだけ残す
+        console.warn({
+          event: 'webhook_event_invalid',
+          pageId,
+          paths: msgEvent.error.issues.map((i) => i.path.join('.')),
+        })
+        continue
+      }
 
-      if (result) {
+      try {
+        const result = await processMessagingEvent(
+          msgEvent.data,
+          page.tenantId,
+          page.id,
+          page.pageAccessTokenEncrypted,
+          isRetry,
+        )
+        if (!result) continue
+
         try {
           await sqsClient.send(
             new SendMessageCommand({
@@ -669,22 +752,71 @@ async function handlePost(
             delaySeconds: env.DRAFT_DEBOUNCE_SECONDS,
           })
         } catch (err) {
+          outcome.draftEnqueueFailed = true
           console.error('sqs_enqueue_failed', { conversationId: result.conversationId, err })
         }
 
         // Summary trigger is independent of draft SQS: fires even if draft enqueue failed,
         // since it tracks conversation char count, not AI draft generation.
         await maybeEnqueueSummaryJob(result.conversationId, page.tenantId)
+      } catch (err) {
+        console.error({ event: 'webhook_event_failed', pageId, error: String(err) })
+        outcome.error ??= err
       }
     }
+  }
+
+  return outcome
+}
+
+async function handlePost(
+  event: APIGatewayProxyEventV2,
+): Promise<APIGatewayProxyStructuredResultV2> {
+  const rawBody = event.isBase64Encoded
+    ? Buffer.from(event.body ?? '', 'base64').toString('utf-8')
+    : (event.body ?? '')
+
+  const sigHeader =
+    event.headers['x-hub-signature-256'] ?? event.headers['X-Hub-Signature-256'] ?? ''
+
+  const ssmPrefix = env.SSM_PATH_PREFIX.replace(/\/$/, '')
+  const appSecret = await getSsmParameter(`${ssmPrefix}/meta/app-secret`)
+
+  if (!verifySignature(rawBody, sigHeader, appSecret)) {
+    console.error('signature_invalid')
+    return { statusCode: 401, body: 'Invalid signature' }
+  }
+
+  // #114: 5 秒以内に応答するため、キューに入れるだけで返す。投入に失敗したら
+  // 例外 (500) にして Meta の再送に任せる。
+  if (env.INGEST_QUEUE_URL) {
+    for (const body of splitForQueue(rawBody)) {
+      await sqsClient.send(
+        new SendMessageCommand({ QueueUrl: env.INGEST_QUEUE_URL, MessageBody: body }),
+      )
+    }
+  } else {
+    // キュー未設定 (Terraform 未反映) の間は従来どおり同期処理する
+    const { error } = await processPayload(rawBody, false)
+    if (error !== undefined) throw error
   }
 
   return { statusCode: 200, body: 'EVENT_RECEIVED' }
 }
 
-export const handler = async (
+// ingest キューの処理。失敗は例外にして SQS に再試行させる (上限を超えたら DLQ)。
+async function handleQueue(event: SQSEvent): Promise<void> {
+  for (const record of event.Records) {
+    const isRetry = Number(record.attributes.ApproximateReceiveCount) > 1
+    const { error, draftEnqueueFailed } = await processPayload(record.body, isRetry)
+    if (error !== undefined) throw error
+    if (draftEnqueueFailed) throw new Error('draft_enqueue_failed')
+  }
+}
+
+async function handleHttp(
   event: APIGatewayProxyEventV2,
-): Promise<APIGatewayProxyStructuredResultV2> => {
+): Promise<APIGatewayProxyStructuredResultV2> {
   const method = event.requestContext.http.method
   if (method === 'GET') return handleGet(event)
   if (method === 'POST') return handlePost(event)
@@ -694,4 +826,14 @@ export const handler = async (
     headers: { Allow: 'GET, POST' },
     body: 'Method Not Allowed',
   }
+}
+
+// API Gateway のイベントに Records は無い (受信ボディは event.body に入る)。
+export function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2>
+export function handler(event: SQSEvent): Promise<void>
+export async function handler(
+  event: APIGatewayProxyEventV2 | SQSEvent,
+): Promise<APIGatewayProxyStructuredResultV2 | void> {
+  if ('Records' in event) return handleQueue(event)
+  return handleHttp(event)
 }

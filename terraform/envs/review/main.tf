@@ -255,6 +255,7 @@ module "webhook_lambda" {
   api_gateway_execution_arn = module.app_lambda.api_gateway_execution_arn
   lambda_package_s3_bucket  = aws_s3_bucket.lambda_artifacts.id
   lambda_package_s3_key     = aws_s3_object.placeholder.key
+  alarm_sns_topic_arn       = module.observability.sns_topic_arn
 
   # Summary pipeline (003-customer-context-and-settings)
   summary_queue_url = aws_sqs_queue.ai_summary.url

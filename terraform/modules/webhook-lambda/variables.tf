@@ -84,3 +84,8 @@ variable "media_bucket_arn" {
   type        = string
   default     = ""
 }
+
+variable "alarm_sns_topic_arn" {
+  description = "SNS topic ARN for the ingest DLQ alarm"
+  type        = string
+}
