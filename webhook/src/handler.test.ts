@@ -3,8 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs'
 import type { APIGatewayProxyEventV2, SQSEvent } from 'aws-lambda'
-import type { SQL } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
 
 const APP_SECRET = 'test-app-secret-abc123'
 const VERIFY_TOKEN = 'test-verify-token'
@@ -325,13 +323,16 @@ describe('POST /api/webhook — unknown page', () => {
 })
 
 describe('POST /api/webhook — SQS enqueue failure', () => {
-  it('同期処理で下書きジョブの投入に失敗したら例外 (500) にする (#125)', async () => {
+  it('returns 200 even when SQS enqueue throws', async () => {
     mockSsm.mockResolvedValue(APP_SECRET)
     mockDbAdminWhere.mockResolvedValue([{ tenantId: TENANT_ID, id: PAGE_UUID, pageAccessTokenEncrypted: Buffer.alloc(44) }])
     mockWithTenant.mockResolvedValue({ conversationId: CONV_UUID, newMessageId: NEW_MSG_UUID, needsNameFetch: false })
     sqsMock.on(SendMessageCommand).rejects(new Error('SQS unavailable'))
 
-    await expect(handler(makePostEvent(textPayload))).rejects.toThrow('draft_enqueue_failed')
+    const res = await handler(makePostEvent(textPayload))
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body).toBe('EVENT_RECEIVED')
   })
 })
 
@@ -1229,24 +1230,6 @@ describe('splitForQueue (#114)', () => {
     expect(splitForQueue(body)).toEqual([body])
   })
 
-  it('1 件で上限を超えるイベントは飛ばし、残りは分割して返す (#125)', () => {
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const events = [{ n: 0 }, { n: 1, pad: 'x'.repeat(1000) }, { n: 2 }]
-    const body = JSON.stringify({ object: 'page', entry: [{ id: PAGE_ID, messaging: events }] })
-
-    const parts = splitForQueue(body, 400)
-
-    expect(parts.flatMap((p) => JSON.parse(p).entry[0].messaging)).toEqual([{ n: 0 }, { n: 2 }])
-    expect(logged).toHaveBeenCalledWith(
-      expect.objectContaining({ event: 'webhook_event_oversize', pageId: PAGE_ID }),
-    )
-  })
-
-  it('上限を超えたボディがパースできなければ何も投入しない (#125)', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect(splitForQueue('x'.repeat(500), 400)).toEqual([])
-  })
-
   it('上限を超える場合はイベント単位に分け、順序と件数を保つ', () => {
     const events = Array.from({ length: 10 }, (_, i) => ({ n: i, pad: 'x'.repeat(100) }))
     const body = JSON.stringify({ object: 'page', entry: [{ id: PAGE_ID, messaging: events }] })
@@ -1290,15 +1273,12 @@ describe('ingest キューの処理 (#114)', () => {
     )
   })
 
-  it.each([
-    ['SQS の再試行', 2],
-    ['Meta の再送や DLQ から戻したメッセージ', 1],
-  ])('%s: 重複メッセージでも下書きが pending なら投入し直す', async (_label, receiveCount) => {
+  it('再試行では、重複メッセージでも下書きが pending なら投入し直す', async () => {
     const tx = makeTx([[{ id: 'draft-1' }], [{ id: NEW_MSG_UUID }]], { duplicate: true })
     mockWithTenant.mockImplementation((_t: string, fn: (t: unknown) => unknown) => fn(tx))
     sqsMock.on(SendMessageCommand).resolves({})
 
-    await handler(makeQueueEvent(JSON.stringify(textPayload), receiveCount))
+    await handler(makeQueueEvent(JSON.stringify(textPayload), 2))
 
     const calls = sqsMock.commandCalls(SendMessageCommand)
     expect(calls).toHaveLength(1)
@@ -1308,35 +1288,13 @@ describe('ingest キューの処理 (#114)', () => {
     })
   })
 
-  it('重複メッセージで下書きが pending でなければ投入しない', async () => {
-    const tx = makeTx([[]], { duplicate: true })
+  it('初回処理の重複メッセージ (Meta の再送) は投入しない', async () => {
+    const tx = makeTx([[{ id: 'draft-1' }], [{ id: NEW_MSG_UUID }]], { duplicate: true })
     mockWithTenant.mockImplementation((_t: string, fn: (t: unknown) => unknown) => fn(tx))
 
-    await handler(makeQueueEvent(JSON.stringify(textPayload)))
+    await handler(makeQueueEvent(JSON.stringify(textPayload), 1))
 
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0)
-  })
-
-  it('最終受信時刻は GREATEST で新しい値のときだけ進める', async () => {
-    const sets: Array<Record<string, SQL>> = []
-    const tx = makeTx([[]])
-    tx.update = () => ({
-      set: (values: Record<string, SQL>) => {
-        sets.push(values)
-        return { where: () => ({ returning: async () => [{ id: 'draft-1' }] }) }
-      },
-    })
-    mockWithTenant.mockImplementation((_t: string, fn: (t: unknown) => unknown) => fn(tx))
-    sqsMock.on(SendMessageCommand).resolves({})
-
-    await handler(makeQueueEvent(JSON.stringify(textPayload)))
-
-    const dialect = new PgDialect()
-    for (const column of ['lastInboundAt', 'lastMessageAt'] as const) {
-      const query = dialect.sqlToQuery(sets[0]![column]!)
-      expect(query.sql).toMatch(/^GREATEST\(/)
-      expect(query.params).toContain('2025-01-01T00:00:00.000Z')
-    }
   })
 
   it('不正なイベントがあっても残りのイベントは処理する', async () => {

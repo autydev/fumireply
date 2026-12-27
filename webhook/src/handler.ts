@@ -358,6 +358,7 @@ async function processMessagingEvent(
   tenantId: string,
   pageUuid: string,
   pageAccessTokenEncrypted: Buffer,
+  isRetry: boolean,
 ): Promise<{ messageId: string; conversationId: string } | null> {
   const msg = event.message
   if (!msg) return null
@@ -478,10 +479,9 @@ async function processMessagingEvent(
 
     const newMsg = inserted[0]
     if (!newMsg) {
-      // #114 / #125: 前回の処理が INSERT 後・下書き投入前に失敗した場合の回復。下書きが
-      // pending のままなら投入し直す (worker は重複ジョブを許容する)。SQS の再試行だけで
-      // なく、Meta の再送や DLQ から戻したメッセージも対象なので受信回数では絞らない。
-      if (messageType === 'text') {
+      // #114: 前回の処理が INSERT 後・下書き投入前に失敗した場合の回復。再試行時に
+      // 限り、下書きが pending のままなら投入し直す (worker は重複ジョブを許容する)。
+      if (isRetry && messageType === 'text') {
         const [pending] = await tx
           .select({ id: aiDrafts.id })
           .from(aiDrafts)
@@ -659,13 +659,6 @@ export function splitForQueue(rawBody: string, maxBytes = INGEST_MAX_BYTES): str
       JSON.stringify({ object: 'page', entry: [{ id: entry.data.id, messaging: events }] })
     let chunk: unknown[] = []
     for (const msgEvent of entry.data.messaging) {
-      // #125: 1 件だけで上限を超えるイベントは送れない。例外にすると後続も投入されず、
-      // Meta が再送し続けて 1 時間で購読が解除されるので、記録して飛ばす。
-      const size = Buffer.byteLength(wrap([msgEvent]))
-      if (size > maxBytes) {
-        console.error({ event: 'webhook_event_oversize', pageId: entry.data.id, bytes: size })
-        continue
-      }
       if (chunk.length > 0 && Buffer.byteLength(wrap([...chunk, msgEvent])) > maxBytes) {
         bodies.push(wrap(chunk))
         chunk = []
@@ -684,7 +677,7 @@ interface ProcessResult {
 }
 
 // 検証済みの受信ボディを処理する。1 件の失敗は記録して残りを続ける。
-async function processPayload(rawBody: string): Promise<ProcessResult> {
+async function processPayload(rawBody: string, isRetry: boolean): Promise<ProcessResult> {
   const outcome: ProcessResult = { error: undefined, draftEnqueueFailed: false }
 
   let payload: z.infer<typeof webhookPayloadSchema>
@@ -737,6 +730,7 @@ async function processPayload(rawBody: string): Promise<ProcessResult> {
           page.tenantId,
           page.id,
           page.pageAccessTokenEncrypted,
+          isRetry,
         )
         if (!result) continue
 
@@ -803,10 +797,8 @@ async function handlePost(
     }
   } else {
     // キュー未設定 (Terraform 未反映) の間は従来どおり同期処理する
-    // #125: 下書きの投入失敗も 500 にして、Meta の再送で投入し直す
-    const { error, draftEnqueueFailed } = await processPayload(rawBody)
+    const { error } = await processPayload(rawBody, false)
     if (error !== undefined) throw error
-    if (draftEnqueueFailed) throw new Error('draft_enqueue_failed')
   }
 
   return { statusCode: 200, body: 'EVENT_RECEIVED' }
@@ -815,7 +807,8 @@ async function handlePost(
 // ingest キューの処理。失敗は例外にして SQS に再試行させる (上限を超えたら DLQ)。
 async function handleQueue(event: SQSEvent): Promise<void> {
   for (const record of event.Records) {
-    const { error, draftEnqueueFailed } = await processPayload(record.body)
+    const isRetry = Number(record.attributes.ApproximateReceiveCount) > 1
+    const { error, draftEnqueueFailed } = await processPayload(record.body, isRetry)
     if (error !== undefined) throw error
     if (draftEnqueueFailed) throw new Error('draft_enqueue_failed')
   }

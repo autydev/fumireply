@@ -47,7 +47,7 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
 
     // #116: 復元されていないプレースホルダーが残る本文は送らない。
     if (hasPlaceholder(data.body)) {
-      return { ok: false, error: 'validation_failed', details: 'unrestored_placeholder' }
+      return { ok: false, error: 'validation_failed' }
     }
 
     // ─── attachment パス (parts 逐次 + 共有 deadline) ───────────────────────

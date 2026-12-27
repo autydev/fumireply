@@ -102,8 +102,7 @@ Messenger メッセージや配信イベントを受信する。
 
 | Status | Body | 条件 |
 |--------|------|------|
-| 200 | `EVENT_RECEIVED` (text/plain) | 署名検証成功、ingest キューへの投入（未設定の環境では同期処理）が完了 |
-| 500 | — | ingest キューへの投入失敗、同期処理中の DB エラーか下書きジョブの投入失敗（Meta が再送する） |
+| 200 | `EVENT_RECEIVED` (text/plain) | 署名検証成功、処理完了（SQS enqueue 失敗してもベストエフォートで 200 を返し、CloudWatch にエラー記録）|
 | 401 | `Invalid signature` | 署名検証失敗 |
 
 **時間制約**: **5 秒以内**に応答する（Meta の Messenger Webhooks 仕様、Issue #114）。
@@ -112,8 +111,7 @@ Messenger メッセージや配信イベントを受信する。
 
 - POST は署名検証後、受信ボディを ingest キューに入れて 200 を返す。投入に失敗したら 500（Meta が再送する）。
 - 手順 5〜7 は、同じ Lambda が ingest キューから受け取って行う。失敗は SQS が再試行し、上限を超えたら DLQ（アラームあり）。
-- 下書きジョブの投入失敗も再試行する。重複メッセージ（SQS の再試行、Meta の再送、DLQ から戻した分）でも下書きが `pending` なら再投入する。
-- キューの上限を超える受信ボディはイベント単位に分ける。1 件だけで超えるイベントは `webhook_event_oversize` を記録して飛ばす。
+- 下書きジョブの投入失敗も再試行する。再試行では、重複メッセージでも下書きが `pending` なら再投入する。
 - `last_inbound_at` / `last_message_at` は新しい値のときだけ更新する。
 - `INGEST_QUEUE_URL` が未設定の環境では同期処理する。
 
@@ -128,7 +126,7 @@ Messenger メッセージや配信イベントを受信する。
 - 署名検証失敗 → 401、ログに `signature_invalid` イベント記録
 - JSON パース失敗 → 200（Meta の再送による無限ループ回避）、ログに `parse_error` 記録
 - DB エラー → 500、Meta 側で再送。再送回数上限を超えた場合は CloudWatch アラームで検知
-- SQS enqueue 失敗 → ログに記録し、処理を失敗にする（ingest キューの処理は SQS が再試行、同期処理は 500 で Meta が再送）。重複メッセージでも下書きが `pending` なら再投入する
+- SQS enqueue 失敗 → ログに記録、200 を返す（次回の Webhook 再送に頼らず、`ai_drafts.status='pending'` のまま残るため Phase 2 でリトライバッチ実装）
 
 ---
 
