@@ -148,9 +148,10 @@
   "reply_send_seconds_left": "あと {seconds} 秒",
   "send_partial_notice": "{name} さんへの返信は、テキストは送信済みですが、画像を送信できませんでした。",
   "reply_send_undo_hint": "5 秒以内は取り消せます",
-  "reply_held_draft": "新しい下書きが届いています。",
+  "reply_held_draft": "新しい下書きが届いています。選ぶまで、入力中の内容は保存されません。",
   "reply_held_draft_use": "入力欄を置き換える",
   "reply_sent_new_message": "送信の操作中に、新しいメッセージが届きました。会話を確認してください。",
   "thread_attach_text_failure": "画像は送信済みですが、テキストの送信に失敗しました。",
-  "send_text_failed_notice": "{name} さんへの返信は、画像は送信済みですが、テキストを送信できませんでした。"
+  "send_text_failed_notice": "{name} さんへの返信は、画像は送信済みですが、テキストを送信できませんでした。",
+  "reply_held_draft_keep": "入力中の内容を残す"
 }

@@ -78,6 +78,8 @@ export function ReplyForm({
     null,
   )
   const [newMessageNotice, setNewMessageNotice] = useState(false)
+  // 入力欄の内容を残している間は true。この間の下書きは、反映せず保持する
+  const keepTextRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   // 010: 添付 (画像) 状態
   const [attachment, setAttachment] = useState<Attachment | null>(null)
@@ -182,6 +184,7 @@ export function ReplyForm({
     if (!latestDraft) {
       setDraftStatus(null)
       setHeldDraft(null)
+      keepTextRef.current = false
       // No active draft to save to — any leftover badge is moot (#84).
       resetSave()
       return
@@ -194,15 +197,21 @@ export function ReplyForm({
       resetSave()
       return
     }
-    if (latestInboundMessageId === filledForInboundIdRef.current) return
-    setDraftStatus('ready')
-    // 送信する内容を、届いた下書きで置き換えない
-    if (sendPending() && latestDraft.body !== bodyRef.current) {
-      setHeldDraft({ body: latestDraft.body, metricId: latestDraft.metricId })
+    // 送信する内容や、残している内容を、届いた下書きで置き換えない。保持する下書きは最新にする
+    const keep =
+      keepTextRef.current ||
+      (latestInboundMessageId !== filledForInboundIdRef.current && sendPending())
+    if (keep) {
+      const differs = latestDraft.body !== bodyRef.current
+      keepTextRef.current = differs
+      setHeldDraft(differs ? { body: latestDraft.body, metricId: latestDraft.metricId } : null)
+      setDraftStatus('ready')
       resetSave()
       filledForInboundIdRef.current = latestInboundMessageId
       return
     }
+    if (latestInboundMessageId === filledForInboundIdRef.current) return
+    setDraftStatus('ready')
     if (!bodyRef.current.trim()) {
       setBody(latestDraft.body)
       presentDraft(latestDraft.metricId)
@@ -286,7 +295,8 @@ export function ReplyForm({
   }, [latestDraft?.status])
 
   const handleDraftReady = useCallback((draftBody: string, metricId?: string) => {
-    if (sendPending()) {
+    if (sendPending() || keepTextRef.current) {
+      keepTextRef.current = true
       setHeldDraft({ body: draftBody, metricId })
     } else {
       setHeldDraft(null)
@@ -340,6 +350,7 @@ export function ReplyForm({
     resetSave()
     regenStartBodyRef.current = bodyRef.current
     setHeldDraft(null)
+    keepTextRef.current = false
     regenHadDraftRef.current = draftStatusRef.current === 'ready'
     setIsRegenerating(true)
     isRegeneratingRef.current = true
@@ -535,12 +546,15 @@ export function ReplyForm({
       setBody('')
       setDraftStatus(null)
       setHeldDraft(null)
+      keepTextRef.current = false
+    }
+    // 一部でも届いた送信は、下書きを消す。新しい受信向けの下書きも消えることがあるので知らせる
+    if (result.status !== 'failed') {
+      setNewMessageNotice(result.inboundId !== latestInboundMessageId)
     }
     if (result.status === 'sent') {
       // 読み込み直す前の古い下書きが入っている場合も消す。別の内容なら残す
       if (bodyRef.current === result.body || bodyRef.current === result.draftBody) clearText()
-      // 送信で、その受信向けの下書きが消えることがあるので知らせる
-      setNewMessageNotice(result.inboundId !== latestInboundMessageId)
       setError(null)
       setFeedback(null)
       clearAttachment()
@@ -553,6 +567,7 @@ export function ReplyForm({
     } else if (result.body && bodyRef.current !== result.body) {
       // 離れている間に届いた下書きは、後から選べるように残す
       if (bodyRef.current && bodyRef.current !== result.draftBody) {
+        keepTextRef.current = true
         setHeldDraft({ body: bodyRef.current, metricId: metricIdRef.current })
       }
       setBody(result.body)
@@ -598,7 +613,16 @@ export function ReplyForm({
 
   const handleUndoSend = () => undoable.cancel()
 
+  // 保持した下書きは使わず、入力中の内容を下書きとして保存する
+  const keepOwnText = () => {
+    keepTextRef.current = false
+    setHeldDraft(null)
+    if (draftStatusRef.current === 'ready') scheduleSave()
+    textareaRef.current?.focus()
+  }
+
   const applyHeldDraft = (draft: NonNullable<typeof heldDraft>) => {
+    keepTextRef.current = false
     setHeldDraft(null)
     setBody(draft.body)
     presentDraft(draft.metricId)
@@ -915,6 +939,13 @@ export function ReplyForm({
               style={{ fontWeight: 600, textDecoration: 'underline', cursor: 'pointer' }}
             >
               {m.reply_held_draft_use()}
+            </button>
+            <button
+              type="button"
+              onClick={keepOwnText}
+              style={{ textDecoration: 'underline', cursor: 'pointer' }}
+            >
+              {m.reply_held_draft_keep()}
             </button>
           </div>
         )}

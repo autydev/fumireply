@@ -28,7 +28,7 @@ import { markDraftPresentedFn } from '~/routes/(app)/threads/$id/-lib/draft-metr
 import { sendReplyFn } from '~/routes/(app)/threads/$id/-lib/send-reply.fn'
 import { createUploadUrlFn } from '~/routes/(app)/threads/$id/-lib/create-upload-url.fn'
 import { getDraftStatusFn } from '~/routes/(app)/threads/$id/-lib/get-draft-status.fn'
-import { resetOutbox } from '~/routes/(app)/-components/outbox'
+import { getEntry, resetOutbox } from '~/routes/(app)/-components/outbox'
 
 const CONV_ID = '00000000-0000-0000-0000-000000000001'
 const conversation: ConversationDetail['conversation'] = {
@@ -381,7 +381,7 @@ describe('返信の送信の取り消し猶予', () => {
     expect(sent()).toEqual(['hello'])
     expect(textbox()).toHaveValue('')
     expect(screen.getByText(/新しいメッセージが届きました/)).toBeInTheDocument()
-    expect(screen.queryByText('新しい下書きが届いています。')).not.toBeInTheDocument()
+    expect(screen.queryByText(/新しい下書きが届いています/)).not.toBeInTheDocument()
   })
 
   it('テキストだけ失敗したら、画像は戻さない (二重送信しない)', async () => {
@@ -427,5 +427,108 @@ describe('返信の送信の取り消し猶予', () => {
     expect(textbox()).toHaveValue('unsent reply')
     fireEvent.click(screen.getByRole('button', { name: '入力欄を置き換える' }))
     expect(textbox()).toHaveValue('newer draft')
+  })
+  // 猶予中に下書き A が届いて、取り消した状態
+  async function holdDraftAndUndo() {
+    const form = await renderForm()
+    type('my reply')
+    fireEvent.click(sendButton())
+    await form.serverSends({
+      draft: { body: 'draft A', status: 'ready', error: null },
+      inboundId: 'msg-2',
+    })
+    fireEvent.click(undoButton()!)
+    await flush()
+    return form
+  }
+  const replaceButton = () => screen.queryByRole('button', { name: '入力欄を置き換える' })
+
+  it('保持している間に次の下書きが届いたら、新しい方を反映する', async () => {
+    const { serverSends } = await holdDraftAndUndo()
+    await serverSends({
+      draft: { body: 'draft B', status: 'ready', error: null },
+      inboundId: 'msg-2',
+    })
+    expect(textbox()).toHaveValue('my reply')
+
+    fireEvent.click(replaceButton()!)
+    expect(textbox()).toHaveValue('draft B')
+  })
+
+  it('保持している間に次の受信があっても、入力中の内容を置き換えない', async () => {
+    vi.mocked(getDraftStatusFn).mockResolvedValue({ status: 'ready', body: 'draft B' } as never)
+    const { serverSends } = await holdDraftAndUndo()
+    await serverSends({ draft: { body: '', status: 'pending', error: null }, inboundId: 'msg-3' })
+    await flush(3_500)
+
+    expect(textbox()).toHaveValue('my reply')
+    fireEvent.click(replaceButton()!)
+    expect(textbox()).toHaveValue('draft B')
+  })
+
+  it('入力中の内容を残すと選んだら、保存を再開する', async () => {
+    vi.mocked(saveDraftBodyFn).mockResolvedValue({ ok: true, saved: true })
+    await holdDraftAndUndo()
+
+    fireEvent.click(screen.getByRole('button', { name: '入力中の内容を残す' }))
+    await flush(1_000)
+
+    expect(replaceButton()).not.toBeInTheDocument()
+    expect(saveDraftBodyFn).toHaveBeenCalledWith({ data: { conversationId: CONV_ID, body: 'my reply' } })
+  })
+
+  it('画像だけ失敗しても、猶予中の新しい受信を知らせる', async () => {
+    vi.mocked(sendReplyFn).mockResolvedValue({
+      ok: false,
+      error: 'meta_error',
+      parts: [
+        { kind: 'text', ok: true },
+        { kind: 'image', ok: false },
+      ],
+    } as never)
+    const { serverSends } = await renderForm({ media: true })
+    type('hello')
+    await attachImage()
+    fireEvent.click(sendButton())
+    await serverSends({
+      draft: { body: 'for the new message', status: 'ready', error: null },
+      inboundId: 'msg-2',
+    })
+    await flush(6_000)
+
+    expect(textbox()).toHaveValue('')
+    expect(screen.getByText(/新しいメッセージが届きました/)).toBeInTheDocument()
+  })
+
+  it('画面にいるときにテキストだけ失敗したら、画像を外して本文を残す', async () => {
+    vi.mocked(sendReplyFn).mockResolvedValue({
+      ok: false,
+      error: 'meta_error',
+      parts: [
+        { kind: 'text', ok: false },
+        { kind: 'image', ok: true },
+      ],
+    } as never)
+    await renderForm({ media: true })
+    type('hello')
+    await attachImage()
+    fireEvent.click(sendButton())
+    await flush(6_000)
+
+    expect(textbox()).toHaveValue('hello')
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('画像は送信済み')
+  })
+
+  it('送信済みの記録は 30 分で消える', async () => {
+    const { leave } = await renderForm()
+    type('hello')
+    fireEvent.click(sendButton())
+    await leave()
+    await flush()
+    expect(getEntry(CONV_ID)?.status).toBe('sent')
+
+    await flush(30 * 60_000)
+    expect(getEntry(CONV_ID)).toBeUndefined()
   })
 })

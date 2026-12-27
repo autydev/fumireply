@@ -68,7 +68,8 @@ export function beginSend(reply: OutgoingReply) {
 }
 
 // 成功の記録は、戻った返信欄が古い下書きを消すためのもの。読み込み済みの画面の
-// データが残る間 (ルーターの既定で 30 分) だけ持つ
+// データが残る間 (ルーターの既定は 5 分) より長く持てばよい。失敗の記録は、本文と
+// 画像を戻せるように、返信欄が受け取るかログアウトするまで残す
 const SENT_TTL_MS = 30 * 60_000
 
 export function finishSend(conversationId: string, outcome: SendOutcome) {
