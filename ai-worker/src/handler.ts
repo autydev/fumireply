@@ -1,6 +1,6 @@
 import type { SQSEvent, SQSHandler, SQSRecord } from 'aws-lambda'
 import Anthropic from '@anthropic-ai/sdk'
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { dbAdmin } from './db/client'
 import { withTenant } from './db/with-tenant'
@@ -68,15 +68,30 @@ interface HistoryItem {
 // 失敗した行の再試行) は failed に戻して、画面に失敗を出せるようにする。
 const keepBodyVisibleStatus = sql`case when coalesce(${aiDrafts.body}, '') = '' then 'failed' else 'ready' end`
 
-// #85: 自動生成ジョブは、自分が投入されたあとに生成を始めて成功した本文を上書きしない。遅れた
-// ジョブが、再試行や指示つきの再生成の結果を消さないようにする。開始時刻 (会話を読む前) は
-// updated_at - latency_ms で分かる。生成を待っている行と、失敗が残っている行には書く。
-function notGeneratedAfter(enqueuedAt: Date) {
+// #85: 遅れた自動生成ジョブが、再試行や指示つきの再生成の結果を消さないようにする条件。
+function writableByAutoJob(enqueuedAt: Date) {
+  const sentAt = sql`${enqueuedAt.toISOString()}::timestamptz`
   return or(
-    eq(aiDrafts.status, 'pending'),
-    isNotNull(aiDrafts.error),
-    isNull(aiDrafts.latencyMs),
-    sql`${aiDrafts.updatedAt} - ${aiDrafts.latencyMs} * interval '1 millisecond' <= ${enqueuedAt.toISOString()}::timestamptz`,
+    // 生成を待っている行。ただし投入より後に再生成を頼まれ、前の本文がある行は除く
+    // (model が空なのが再生成中の目印)。ここに書くと、再生成が失敗したときに前の本文が残らない。
+    and(
+      eq(aiDrafts.status, 'pending'),
+      or(
+        isNotNull(aiDrafts.model),
+        sql`coalesce(${aiDrafts.body}, '') = ''`,
+        sql`${aiDrafts.updatedAt} <= ${sentAt}`,
+      ),
+    ),
+    // 本文がある行。投入より後に生成を始めて成功した本文は残す。開始時刻 (会話を読む前) は
+    // updated_at - latency_ms で分かる。失敗が残っている行には書く。
+    and(
+      eq(aiDrafts.status, 'ready'),
+      or(
+        isNotNull(aiDrafts.error),
+        isNull(aiDrafts.latencyMs),
+        sql`${aiDrafts.updatedAt} - ${aiDrafts.latencyMs} * interval '1 millisecond' <= ${sentAt}`,
+      ),
+    ),
   )
 }
 
@@ -128,7 +143,13 @@ async function callAnthropicWithRetry(
 
 // Marks the conversation's draft as dismissed — used when there is nothing to
 // answer (the unanswered batch is empty). A leftover 'failed' draft is moot too.
-async function dismissActiveDraft(tenantId: string, conversationId: string): Promise<void> {
+// #85: ジョブの投入後、かつ最後の返信後に変わった下書き (再生成の依頼やその結果) は残す。
+async function dismissActiveDraft(
+  tenantId: string,
+  conversationId: string,
+  enqueuedAt: Date | undefined,
+  lastOutboundAt: Date | null,
+): Promise<void> {
   await withTenant(tenantId, async (tx) => {
     await tx
       .update(aiDrafts)
@@ -137,6 +158,13 @@ async function dismissActiveDraft(tenantId: string, conversationId: string): Pro
         and(
           eq(aiDrafts.conversationId, conversationId),
           inArray(aiDrafts.status, ['pending', 'ready', 'failed']),
+          enqueuedAt
+            ? or(
+                eq(aiDrafts.status, 'failed'),
+                lte(aiDrafts.updatedAt, enqueuedAt),
+                lastOutboundAt ? lte(aiDrafts.updatedAt, lastOutboundAt) : undefined,
+              )
+            : undefined,
         ),
       )
     await clearDeadHashes(tx, conversationId)
@@ -211,6 +239,7 @@ async function processDraftJob(input: {
             eq(aiDrafts.conversationId, conversationId),
             // #85: 自動生成の失敗で、あとから成功した下書きを壊さない
             inArray(aiDrafts.status, isRegenerate ? ['pending', 'ready'] : ['pending']),
+            !isRegenerate && input.enqueuedAt ? writableByAutoJob(input.enqueuedAt) : undefined,
           ),
         )
         .returning({ status: aiDrafts.status })
@@ -278,6 +307,7 @@ async function generateDraft(input: {
   // 005: capture latest inbound id seen at job start. After a successful regen
   // we re-check this to decide whether to self-enqueue an auto-batch follow-up.
   let latestInboundIdAtStart: string | null = null
+  let lastOutboundAt: Date | null = null
 
   // #85: 会話を読む前の時刻。これより後に届いた受信は、本文に含まれないことがある。
   // latency_ms はここから測るので、読み取りと SSM の時間も含む
@@ -395,6 +425,7 @@ async function generateDraft(input: {
       )
       .orderBy(desc(messages.timestamp))
       .limit(1)
+    lastOutboundAt = lastOut?.ts ?? null
     const lastOutboundTs = lastOut?.ts ?? new Date(0)
 
     const unansweredRows = await tx
@@ -445,7 +476,7 @@ async function generateDraft(input: {
   })
 
   if (outcome === 'no_unanswered') {
-    await dismissActiveDraft(tenantId, conversationId)
+    await dismissActiveDraft(tenantId, conversationId, enqueuedAt, lastOutboundAt)
     console.info({ event: 'draft_no_unanswered', conversationId })
     return
   }
@@ -572,7 +603,7 @@ async function generateDraft(input: {
         and(
           eq(aiDrafts.conversationId, conversationId),
           inArray(aiDrafts.status, writable),
-          !isRegenerate && enqueuedAt ? notGeneratedAfter(enqueuedAt) : undefined,
+          !isRegenerate && enqueuedAt ? writableByAutoJob(enqueuedAt) : undefined,
         ),
       )
       .returning({ id: aiDrafts.id, status: aiDrafts.status })

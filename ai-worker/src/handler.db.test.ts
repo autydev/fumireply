@@ -273,6 +273,49 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
       expect(await draft()).toEqual({ status: 'ready', body: 'Newer.' })
     })
 
+    // 再生成を頼まれた直後の行 (regenerate-draft.server.ts と同じ状態)
+    const requestRegenerate = () =>
+      sql`update ai_drafts set status = 'pending', body = 'Edited.', model = null, error = null,
+          latency_ms = 10, updated_at = now()`
+
+    it('再生成の生成中は、古いジョブは書かず、再生成が失敗したら前の本文が残る', async () => {
+      await requestRegenerate()
+      await job({}, Date.now() - 60_000)
+      expect(await draft()).toEqual({ status: 'pending', body: 'Edited.' })
+
+      create.mockRejectedValueOnce(Object.assign(new Error('bad'), { status: 400 }))
+      await job({ triggerType: 'regenerate' }, Date.now())
+      expect(await draft()).toEqual({ status: 'ready', body: 'Edited.' })
+    })
+
+    it('再生成の生成中は、古いジョブの最後の失敗でも行を failed にしない', async () => {
+      await requestRegenerate()
+      vi.mocked(getSsmParameter).mockRejectedValueOnce(new Error('ssm down'))
+      await handler(
+        {
+          Records: [
+            {
+              messageId: 'm',
+              body: JSON.stringify({ jobType: 'draft', conversationId: CONV }),
+              attributes: {
+                ApproximateReceiveCount: '3',
+                SentTimestamp: String(Date.now() - 60_000),
+              },
+            },
+          ],
+        } as unknown as SQSEvent,
+        {} as never,
+        () => {},
+      )
+      expect(await draft()).toEqual({ status: 'pending', body: 'Edited.' })
+    })
+
+    it('連投で pending の更新時刻が進んでも、そのジョブは書く', async () => {
+      await sql`update ai_drafts set body = 'Previous.', model = 'm', updated_at = now()`
+      await job({}, Date.now() - 5000)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    })
+
     it('生成を待っている行には書く', async () => {
       await job({}, Date.now() - 60_000)
       expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
@@ -285,7 +328,7 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
     })
   })
 
-  // 外部 (Messenger アプリなど) から返信済みの場合。以降のテストに影響するので最後に置く
+  // 外部 (Messenger アプリなど) から返信済みの場合。返信の行が後のテストに影響するので後ろに置く
   it('返信対象がなく破棄するときは、failed の下書きも含めてハッシュを消す', async () => {
     await sql`delete from draft_metrics`
     await sql`insert into messages (tenant_id, conversation_id, direction, body, message_type, timestamp)
@@ -303,5 +346,60 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
     expect(create).not.toHaveBeenCalled()
     expect(await sql`select id from ai_drafts where status <> 'dismissed'`).toHaveLength(0)
     expect(await sql`select id from draft_metrics where fp_norm is not null`).toHaveLength(0)
+  })
+
+  // #85: 外部から返信した後の、古い自動生成ジョブ
+  describe('返信対象がないときの破棄', () => {
+    const run = (sentAt: number) =>
+      handler(
+        {
+          Records: [
+            {
+              messageId: 'm',
+              body: JSON.stringify({ jobType: 'draft', conversationId: CONV }),
+              attributes: { ApproximateReceiveCount: '1', SentTimestamp: String(sentAt) },
+            },
+          ],
+        } as unknown as SQSEvent,
+        {} as never,
+        () => {},
+      )
+    const at = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000)
+    const replyAt = (secondsAgo: number) =>
+      sql`insert into messages (tenant_id, conversation_id, direction, body, message_type, timestamp)
+          values (${TENANT}, ${CONV}, 'outbound', 'replied elsewhere', 'text', ${at(secondsAgo)})`
+    // 返信の行は前のテストの分を消してから入れる
+    beforeEach(async () => {
+      await sql`delete from messages where direction = 'outbound'`
+      await sql`update messages set timestamp = ${at(120)}`
+    })
+
+    it('返信より後に作り直した下書きは、古いジョブが破棄しない', async () => {
+      await replyAt(40)
+      await sql`update ai_drafts set status = 'ready', body = 'Regenerated.', updated_at = ${at(10)}`
+      await run(Date.now() - 60_000)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Regenerated.' })
+    })
+
+    it('返信より後に再生成を頼んだ行は、古いジョブが破棄しない', async () => {
+      await replyAt(40)
+      await sql`update ai_drafts set status = 'pending', body = 'Edited.', updated_at = ${at(10)}`
+      await run(Date.now() - 60_000)
+      expect(await draft()).toEqual({ status: 'pending', body: 'Edited.' })
+    })
+
+    it('返信より前の下書きは破棄する', async () => {
+      await replyAt(10)
+      await sql`update ai_drafts set status = 'ready', body = 'Stale.', updated_at = ${at(30)}`
+      await run(Date.now() - 60_000)
+      expect((await draft()).status).toBe('dismissed')
+    })
+
+    it('返信の直後に更新された行でも、ジョブの投入前なら破棄する', async () => {
+      await replyAt(40)
+      await sql`update ai_drafts set updated_at = ${at(30)}`
+      await run(Date.now() - 20_000)
+      expect((await draft()).status).toBe('dismissed')
+    })
   })
 })
