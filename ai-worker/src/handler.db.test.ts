@@ -160,14 +160,17 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
 
   // #85: 遅れた自動生成ジョブと、再試行 (再生成) の順序
   describe('自動生成の失敗と再試行が重なったとき', () => {
-    const job = (extra: object, receiveCount = 1) =>
+    const job = (extra: object, receiveCount = 1, sentAt?: number) =>
       handler(
         {
           Records: [
             {
               messageId: 'm',
               body: JSON.stringify({ jobType: 'draft', conversationId: CONV, ...extra }),
-              attributes: { ApproximateReceiveCount: String(receiveCount) },
+              attributes: {
+                ApproximateReceiveCount: String(receiveCount),
+                ...(sentAt && { SentTimestamp: String(sentAt) }),
+              },
             },
           ],
         } as unknown as SQSEvent,
@@ -213,6 +216,59 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
   })
 
   // 外部 (Messenger アプリなど) から返信済みの場合。以降のテストに影響するので最後に置く
+  // #85: 遅れた自動生成が、あとから成功したとき
+  describe('遅れた自動生成が成功したとき', () => {
+    const job = (extra: object, sentAt: number) =>
+      handler(
+        {
+          Records: [
+            {
+              messageId: 'm',
+              body: JSON.stringify({ jobType: 'draft', conversationId: CONV, ...extra }),
+              attributes: { ApproximateReceiveCount: '1', SentTimestamp: String(sentAt) },
+            },
+          ],
+        } as unknown as SQSEvent,
+        {} as never,
+        () => {},
+      )
+    const reply = (text: string) => ({
+      content: [{ type: 'text', text }],
+      model: 'test-model',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    })
+
+    it('投入のあとに生成した本文は上書きしない', async () => {
+      const oldJobSentAt = Date.now() - 60_000
+      create.mockResolvedValueOnce(reply('Regenerated.'))
+      await job({ triggerType: 'regenerate', instruction: 'shorter' }, Date.now())
+
+      const info = vi.spyOn(console, 'info')
+      await job({}, oldJobSentAt)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Regenerated.' })
+      const events = info.mock.calls.map(([entry]) => (entry as { event?: string }).event)
+      expect(events).toContain('draft_persist_skipped')
+      info.mockRestore()
+    })
+
+    it('投入の前に生成を始めた本文は、終わりがあとでも上書きする', async () => {
+      await sql`update ai_drafts set status = 'ready', body = 'Older.', latency_ms = 10000, updated_at = now()`
+      await job({}, Date.now() - 5000)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    })
+
+    it('生成を待っている行には書く', async () => {
+      await job({}, Date.now() - 60_000)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    })
+
+    it('再生成が失敗して前の本文が残る行には書く', async () => {
+      await sql`update ai_drafts set status = 'ready', body = 'Previous.', error = 'server_error', latency_ms = 10, updated_at = now()`
+      await job({}, Date.now() - 60_000)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    })
+  })
+
   it('返信対象がなく破棄するときは、failed の下書きも含めてハッシュを消す', async () => {
     await sql`delete from draft_metrics`
     await sql`insert into messages (tenant_id, conversation_id, direction, body, message_type, timestamp)
