@@ -1,4 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { useEffect } from 'react'
+import { resetSearch } from '~/routes/(app)/inbox/-components/useConversationSearch'
 import { LoginForm } from './-components/LoginForm'
 import { LanguageToggle } from '~/routes/(app)/-components/LanguageToggle'
 
@@ -15,6 +17,8 @@ export const Route = createFileRoute('/(auth)/login/')({
 })
 
 function LoginPage() {
+  // 前の利用者の検索結果を残さない (#87)
+  useEffect(resetSearch, [])
   const { returnTo } = Route.useSearch()
   return (
     <div style={{ position: 'relative' }}>

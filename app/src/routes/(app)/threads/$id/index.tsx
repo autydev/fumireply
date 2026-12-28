@@ -8,10 +8,10 @@ import { CustomerPanel, useCustomerPanelOpen } from './-components/CustomerPanel
 import { Avatar } from '~/components/ui/avatar'
 import { InboxList } from '../../inbox/-components/InboxList'
 import { listConversationsFn } from '../../inbox/-lib/list-conversations.fn'
-import { ChevronLeftIcon, MoreHorizIcon, StarIcon } from '~/components/ui/icons'
+import { ChevronLeftIcon } from '~/components/ui/icons'
 import { m } from '~/paraglide/messages'
 
-type FilterKey = 'all' | 'unread' | 'draft' | 'overdue'
+type FilterKey = 'all' | 'unread' | 'overdue'
 
 const POLL_INTERVAL_MS = 7000
 
@@ -168,30 +168,6 @@ function ThreadPage() {
             </div>
           </div>
 
-          <button
-            aria-label={m.thread_star_aria()}
-            style={{
-              padding: 6,
-              borderRadius: 7,
-              color: 'var(--color-ink-3)',
-              cursor: 'pointer',
-              transition: 'background 120ms',
-            }}
-          >
-            <StarIcon size={16} />
-          </button>
-          <button
-            aria-label={m.thread_more_actions_aria()}
-            style={{
-              padding: 6,
-              borderRadius: 7,
-              color: 'var(--color-ink-3)',
-              cursor: 'pointer',
-              transition: 'background 120ms',
-            }}
-          >
-            <MoreHorizIcon size={16} />
-          </button>
           <button
             aria-label={panelOpen ? m.cp_toggle_hide() : m.cp_toggle_show()}
             className="customer-panel__toggle"

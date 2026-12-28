@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderRoute } from '~/test/file-route-utils'
 import type { ConversationSummary } from '~/routes/(app)/inbox/-lib/list-conversations.fn'
 
@@ -116,6 +116,84 @@ describe('InboxList', () => {
     await waitFor(() => {
       expect(screen.getByText('メッセージはまだありません')).toBeInTheDocument()
     })
+  })
+})
+
+describe('InboxList の検索 (#87)', () => {
+  const setup = async (conversations = [makeConv({ id: 'c1', customer_name: 'Alice' })]) => {
+    const { InboxList } = await import('~/routes/(app)/inbox/-components/InboxList')
+    const { resetSearch } = await import('~/routes/(app)/inbox/-components/useConversationSearch')
+    const { listConversationsFn } = await import('~/routes/(app)/inbox/-lib/list-conversations.fn')
+    const view = () =>
+      renderRoute({ path: '/inbox', component: () => <InboxList conversations={conversations} />, initialEntries: ['/inbox'] })
+    return { resetSearch, search: vi.mocked(listConversationsFn), view }
+  }
+
+  beforeEach(async () => {
+    const { resetSearch, search } = await setup()
+    resetSearch()
+    search.mockReset()
+  })
+
+  const type = async (value: string) =>
+    fireEvent.change(await screen.findByRole('searchbox', { name: '会話を検索' }), { target: { value } })
+
+  it('入力した語でサーバーを検索し、結果を一覧にする。消すと元の一覧に戻る', async () => {
+    const { search, view } = await setup()
+    search.mockResolvedValue({ conversations: [makeConv({ id: 'c9', customer_name: 'Bob' })] })
+    view()
+
+    await type(' bo ')
+
+    expect(screen.getByRole('status')).toHaveTextContent('検索中…')
+    expect(await screen.findByText('Bob')).toBeInTheDocument()
+    expect(screen.queryByText('Alice')).not.toBeInTheDocument()
+    expect(search).toHaveBeenCalledExactlyOnceWith({ data: { q: 'bo' } })
+
+    await type('')
+
+    expect(screen.getByText('Alice')).toBeInTheDocument()
+    expect(screen.queryByText('Bob')).not.toBeInTheDocument()
+  })
+
+  it('一致がないときと、失敗したときは、そう表示する', async () => {
+    const { search, view } = await setup()
+    search.mockResolvedValueOnce({ conversations: [] }).mockRejectedValueOnce(new Error('down'))
+    view()
+
+    await type('zzz')
+    expect(await screen.findByText('一致する会話はありません')).toBeInTheDocument()
+
+    await type('yyy')
+    expect(await screen.findByText('検索できませんでした')).toBeInTheDocument()
+  })
+
+  it('画面を作り直しても語と結果は残り、ログアウトの後は残らない', async () => {
+    const { resetSearch, search, view } = await setup()
+    search.mockResolvedValue({ conversations: [makeConv({ id: 'c9', customer_name: 'Bob' })] })
+    const first = view()
+    await type('bob')
+    await screen.findByText('Bob')
+    first.unmount()
+
+    const second = view()
+    expect(await screen.findByRole('searchbox')).toHaveValue('bob')
+    expect(screen.getByText('Bob')).toBeInTheDocument()
+    second.unmount()
+
+    resetSearch()
+    view()
+    expect(await screen.findByRole('searchbox')).toHaveValue('')
+  })
+
+  it('Ctrl+K で検索欄に移る', async () => {
+    const { view } = await setup()
+    view()
+    const input = await screen.findByRole('searchbox')
+
+    fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
+
+    expect(input).toHaveFocus()
   })
 })
 
