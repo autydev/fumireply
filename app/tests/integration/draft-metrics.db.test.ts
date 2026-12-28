@@ -177,8 +177,13 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
     await sql`update ai_drafts set body = 'regenerated', latency_ms = 200 where id = ${id}`
     expect(await run('stale', expected)).toEqual({ ok: true, saved: false })
     // 版の印が偶然同じでも、計測の版が替わっていれば書かない
-    await metric(id, null)
+    const metricId = await metric(id, null)
     expect(await run('stale', { ...expected, version: '200:5' })).toEqual({ ok: true, saved: false })
     expect(await body()).toBe('regenerated')
+    expect(await run('edited again', { ...expected, version: '200:5', metricId })).toEqual({
+      ok: true,
+      saved: true,
+    })
+    expect(await body()).toBe('edited again')
   })
 })

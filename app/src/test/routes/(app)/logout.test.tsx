@@ -166,6 +166,19 @@ describe('ログアウト', () => {
     expect(getEntry('c1')).toBeUndefined()
   })
 
+  it('ログアウト後の画面の移動に失敗したら、画面に戻さず読み込み直して移る', async () => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign })
+    navigate.mockRejectedValueOnce(new Error('chunk load failed'))
+    render(<Harness />)
+    await click('logout')
+
+    expect(assign).toHaveBeenCalledWith('/login')
+    expect(openDialog()).not.toContain('ログアウトできませんでした')
+    expect(logoutFn).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
   it('結果が返らなければ確認し、選べばログアウトする', async () => {
     beginSend(reply)
     render(<Harness />)
