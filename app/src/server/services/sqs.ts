@@ -23,15 +23,18 @@ export type EnqueueDraftJobInput = {
   conversationId: string
   triggerType: 'regenerate'
   instruction?: string
+  // #85: 再生成する下書き
+  draftId?: string
 }
 
 export async function enqueueDraftJob(input: EnqueueDraftJobInput): Promise<void> {
-  const { conversationId, triggerType, instruction } = input
+  const { conversationId, triggerType, instruction, draftId } = input
 
   const body: Record<string, unknown> = {
     jobType: 'draft',
     conversationId,
     triggerType,
+    draftId,
   }
 
   const trimmed = instruction?.trim()

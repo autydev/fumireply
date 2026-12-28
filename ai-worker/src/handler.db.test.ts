@@ -158,6 +158,60 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
     expect(await draft()).toEqual({ status: 'ready', body: 'previous' })
   })
 
+  // #85: 遅れた自動生成ジョブと、再試行 (再生成) の順序
+  describe('自動生成の失敗と再試行が重なったとき', () => {
+    const job = (extra: object, receiveCount = 1) =>
+      handler(
+        {
+          Records: [
+            {
+              messageId: 'm',
+              body: JSON.stringify({ jobType: 'draft', conversationId: CONV, ...extra }),
+              attributes: { ApproximateReceiveCount: String(receiveCount) },
+            },
+          ],
+        } as unknown as SQSEvent,
+        {} as never,
+        () => {},
+      )
+    const rejected = Object.assign(new Error('bad request'), { status: 400 })
+    const id = async () => (await sql`select id from ai_drafts`)[0].id as string
+
+    it('再試行が先に成功していれば、あとからの失敗は書かない', async () => {
+      create.mockImplementation(async () => {
+        await sql`update ai_drafts set status = 'ready', body = 'Retry.'`
+        throw rejected
+      })
+      const info = vi.spyOn(console, 'info')
+      await job({})
+      expect(await draft()).toEqual({ status: 'ready', body: 'Retry.' })
+      // 書いていないので、保存のログは出さない
+      const events = info.mock.calls.map(([entry]) => (entry as { event?: string }).event)
+      expect(events).toContain('draft_persist_skipped')
+      expect(events).not.toContain('draft_persisted')
+      info.mockRestore()
+    })
+
+    it('最後の受信で想定外の失敗になっても、成功した下書きは残す', async () => {
+      await sql`update ai_drafts set status = 'ready', body = 'Retry.'`
+      vi.mocked(getSsmParameter).mockRejectedValueOnce(new Error('ssm down'))
+      await job({}, 3)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Retry.' })
+    })
+
+    it('先に failed になっていても、頼まれた再生成の本文は保存する', async () => {
+      await sql`update ai_drafts set status = 'failed'`
+      await job({ triggerType: 'regenerate', draftId: await id() })
+      expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    })
+
+    it('破棄した下書きは、再生成の本文で戻さない', async () => {
+      await sql`update ai_drafts set status = 'dismissed'`
+      await job({ triggerType: 'regenerate', draftId: await id() })
+      expect((await draft()).status).toBe('dismissed')
+    })
+  })
+
   // 外部 (Messenger アプリなど) から返信済みの場合。以降のテストに影響するので最後に置く
   it('返信対象がなく破棄するときは、failed の下書きも含めてハッシュを消す', async () => {
     await sql`delete from draft_metrics`

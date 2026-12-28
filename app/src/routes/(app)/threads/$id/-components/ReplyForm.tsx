@@ -258,6 +258,10 @@ export function ReplyForm({
       resetSave()
       return
     }
+    // 失敗を表示した後に本文が届くことがある (#85)。生成失敗の表示だけを消す
+    if (!latestDraft.error) {
+      setError((current) => (current === m.reply_draft_generate_failed() ? null : current))
+    }
     // 送信する内容や、残している内容を、届いた下書きで置き換えない。保持する下書きは最新にする
     const keep =
       keepTextRef.current ||

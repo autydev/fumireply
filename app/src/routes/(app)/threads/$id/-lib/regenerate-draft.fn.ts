@@ -35,7 +35,7 @@ export const regenerateDraftFn = createServerFn({ method: 'POST' })
 
     // 1. Flip the active draft to pending (and clear any prior error). RLS via
     //    withTenant scopes the update to the caller's tenant.
-    const affected = await withTenant(tenantId, async (tx) => {
+    const draftId = await withTenant(tenantId, async (tx) => {
       // Prefer an existing active (pending/ready) draft — the normal regenerate
       // path.
       const active = await tx
@@ -48,7 +48,7 @@ export const regenerateDraftFn = createServerFn({ method: 'POST' })
           ),
         )
         .returning({ id: aiDrafts.id })
-      if (active.length > 0) return active.length
+      if (active.length > 0) return active[0].id
 
       // No active draft: retry after a failed generation. Revive the single most
       // recent failed row (targeted by id) so the pending/ready unique index is
@@ -64,17 +64,17 @@ export const regenerateDraftFn = createServerFn({ method: 'POST' })
         )
         .orderBy(desc(aiDrafts.createdAt))
         .limit(1)
-      if (!failed) return 0
+      if (!failed) return null
 
       const revived = await tx
         .update(aiDrafts)
         .set({ status: 'pending', error: null, updatedAt: new Date() })
         .where(eq(aiDrafts.id, failed.id))
         .returning({ id: aiDrafts.id })
-      return revived.length
+      return revived[0]?.id ?? null
     })
 
-    if (affected === 0) {
+    if (!draftId) {
       return { ok: false, error: 'no_active_draft' }
     }
 
@@ -86,6 +86,7 @@ export const regenerateDraftFn = createServerFn({ method: 'POST' })
         conversationId: data.conversationId,
         triggerType: 'regenerate',
         instruction: instructionForPayload,
+        draftId,
       })
     } catch (err) {
       console.error({
