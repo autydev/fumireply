@@ -1,9 +1,10 @@
 import { createServerFn } from '@tanstack/react-start'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 import { z } from 'zod'
 import { authMiddleware } from '~/server/middleware/auth-middleware'
+import { aiDrafts } from '~/server/db/schema'
 import { withTenant } from '~/server/db/with-tenant'
 import { enqueueDraftJob } from '~/server/services/sqs'
-import { markDraftForRegenerate } from './regenerate-draft.server'
 
 // Feature 005: operator-initiated one-off regenerate. Flips the active draft to
 // pending, clears the error column, then publishes a draft job to the existing
@@ -34,9 +35,44 @@ export const regenerateDraftFn = createServerFn({ method: 'POST' })
 
     // 1. Flip the active draft to pending (and clear any prior error). RLS via
     //    withTenant scopes the update to the caller's tenant.
-    const draftId = await withTenant(tenantId, (tx) =>
-      markDraftForRegenerate(tx, data.conversationId),
-    )
+    const draftId = await withTenant(tenantId, async (tx) => {
+      // Prefer an existing active (pending/ready) draft — the normal regenerate
+      // path.
+      const active = await tx
+        .update(aiDrafts)
+        .set({ status: 'pending', error: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(aiDrafts.conversationId, data.conversationId),
+            inArray(aiDrafts.status, ['pending', 'ready']),
+          ),
+        )
+        .returning({ id: aiDrafts.id })
+      if (active.length > 0) return active[0].id
+
+      // No active draft: retry after a failed generation. Revive the single most
+      // recent failed row (targeted by id) so the pending/ready unique index is
+      // never violated by a concurrently-created pending draft.
+      const [failed] = await tx
+        .select({ id: aiDrafts.id })
+        .from(aiDrafts)
+        .where(
+          and(
+            eq(aiDrafts.conversationId, data.conversationId),
+            eq(aiDrafts.status, 'failed'),
+          ),
+        )
+        .orderBy(desc(aiDrafts.createdAt))
+        .limit(1)
+      if (!failed) return null
+
+      const revived = await tx
+        .update(aiDrafts)
+        .set({ status: 'pending', error: null, updatedAt: new Date() })
+        .where(eq(aiDrafts.id, failed.id))
+        .returning({ id: aiDrafts.id })
+      return revived[0]?.id ?? null
+    })
 
     if (!draftId) {
       return { ok: false, error: 'no_active_draft' }

@@ -68,20 +68,19 @@ interface HistoryItem {
 // 失敗した行の再試行) は failed に戻して、画面に失敗を出せるようにする。
 const keepBodyVisibleStatus = sql`case when coalesce(${aiDrafts.body}, '') = '' then 'failed' else 'ready' end`
 
+// #85: pending の行は、自動生成を待ち始めたときにだけ updated_at が進む (webhook は投入を
+// 省くときは進めない)。投入より後に進んでいれば再生成中とみなす。余裕は時計のずれの分。
+const CLOCK_SKEW_MARGIN_MS = 5_000
+
+function notTouchedSince(enqueuedAt: Date) {
+  return lte(aiDrafts.updatedAt, new Date(enqueuedAt.getTime() + CLOCK_SKEW_MARGIN_MS))
+}
+
 // #85: 遅れた自動生成ジョブが、再試行や指示つきの再生成の結果を消さないようにする条件。
 function writableByAutoJob(enqueuedAt: Date) {
-  const sentAt = sql`${enqueuedAt.toISOString()}::timestamptz`
   return or(
-    // 生成を待っている行。ただし投入より後に再生成を頼まれ、前の本文がある行は除く
-    // (model が空なのが再生成中の目印)。ここに書くと、再生成が失敗したときに前の本文が残らない。
-    and(
-      eq(aiDrafts.status, 'pending'),
-      or(
-        isNotNull(aiDrafts.model),
-        sql`coalesce(${aiDrafts.body}, '') = ''`,
-        sql`${aiDrafts.updatedAt} <= ${sentAt}`,
-      ),
-    ),
+    // 生成を待っている行。再生成中の行に書くと、再生成が失敗したときに前の本文が残らない。
+    and(eq(aiDrafts.status, 'pending'), notTouchedSince(enqueuedAt)),
     // 本文がある行。投入より後に生成を始めて成功した本文は残す。開始時刻 (会話を読む前) は
     // updated_at - latency_ms で分かる。失敗が残っている行には書く。
     and(
@@ -89,7 +88,7 @@ function writableByAutoJob(enqueuedAt: Date) {
       or(
         isNotNull(aiDrafts.error),
         isNull(aiDrafts.latencyMs),
-        sql`${aiDrafts.updatedAt} - ${aiDrafts.latencyMs} * interval '1 millisecond' <= ${sentAt}`,
+        sql`${aiDrafts.updatedAt} - ${aiDrafts.latencyMs} * interval '1 millisecond' <= ${enqueuedAt.toISOString()}::timestamptz`,
       ),
     ),
   )
@@ -161,7 +160,7 @@ async function dismissActiveDraft(
           enqueuedAt
             ? or(
                 eq(aiDrafts.status, 'failed'),
-                lte(aiDrafts.updatedAt, enqueuedAt),
+                notTouchedSince(enqueuedAt),
                 lastOutboundAt ? lte(aiDrafts.updatedAt, lastOutboundAt) : undefined,
               )
             : undefined,

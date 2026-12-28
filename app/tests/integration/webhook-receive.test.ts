@@ -171,6 +171,40 @@ describe('webhook handler — integration', () => {
     expect(sqsBody.triggerMessageId).toBe(NEW_MSG_UUID)
   })
 
+  // #85: ai-worker は pending の行の updated_at で再生成中かを見分けるので、投入を省くときは進めない
+  it('生成待ちの下書きがあるときは message_id だけを差し替え、投入しない', async () => {
+    const set = vi.fn()
+    let inserted = 0
+    mockWithTenant.mockImplementation(async (_tenantId: string, fn) => {
+      const tx = {
+        select: vi.fn(() => ({
+          from: vi.fn().mockReturnThis(),
+          where: vi.fn().mockReturnThis(),
+          limit: vi.fn().mockResolvedValue([{ status: 'pending', updatedAt: new Date() }]),
+        })),
+        insert: vi.fn().mockReturnThis(),
+        values: vi.fn().mockReturnThis(),
+        onConflictDoUpdate: vi.fn().mockReturnThis(),
+        onConflictDoNothing: vi.fn().mockReturnThis(),
+        returning: vi.fn(async () => [{ id: inserted++ === 0 ? PAGE_UUID : NEW_MSG_UUID }]),
+        update: vi.fn().mockReturnThis(),
+        set: vi.fn(function (this: unknown, values: unknown) {
+          set(values)
+          return this
+        }),
+        where: vi.fn().mockReturnThis(),
+        execute: vi.fn().mockResolvedValue(undefined),
+      }
+      return fn(tx as unknown as Parameters<typeof fn>[0])
+    })
+
+    const result = await handler(makePostEvent(makeTextPayload()))
+
+    expect(result.statusCode).toBe(200)
+    expect(set).toHaveBeenCalledWith({ messageId: NEW_MSG_UUID })
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0)
+  })
+
   it('POST with invalid signature: returns 401, no DB call', async () => {
     const result = await handler(makePostEvent(makeTextPayload(), { badSig: true }))
 
