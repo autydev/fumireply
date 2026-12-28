@@ -140,6 +140,29 @@ describe('下書きの版と自動保存', () => {
     expect(saveDraftBodyFn).toHaveBeenLastCalledWith(expectedSave('my edit', 'v1'))
   })
 
+  it('計測の版がある下書きは、その版も送る', async () => {
+    await renderForm({ ...version('v1', 'first')!, metricId: 'm1' })
+    type('my edit')
+    await flush(1_000)
+
+    expect(saveDraftBodyFn).toHaveBeenLastCalledWith({
+      data: {
+        conversationId: CONV_ID,
+        body: 'my edit',
+        expected: { draftId: 'd1', version: 'v1', metricId: 'm1' },
+      },
+    })
+  })
+
+  it('版が分からない下書きには保存しない', async () => {
+    await renderForm({ body: 'first', status: 'ready', error: null })
+    type('my edit')
+    await flush(1_000)
+
+    expect(saveDraftBodyFn).not.toHaveBeenCalled()
+    expect(screen.queryByText('保存済み')).not.toBeInTheDocument()
+  })
+
   it('ポーリングで届いた下書きの版で保存する', async () => {
     vi.mocked(getDraftStatusFn).mockResolvedValue({
       status: 'ready',
