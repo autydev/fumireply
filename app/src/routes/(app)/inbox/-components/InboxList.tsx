@@ -5,7 +5,7 @@ import { slaState, formatTime } from '../-lib/sla-helpers'
 import { Avatar } from '~/components/ui/avatar'
 import { SearchIcon, ClockIcon, InboxIcon } from '~/components/ui/icons'
 import { m } from '~/paraglide/messages'
-import { useConversationSearch } from './useConversationSearch'
+import { isHidden, useConversationSearch } from './useConversationSearch'
 
 type FilterKey = 'all' | 'unread' | 'overdue'
 
@@ -18,13 +18,16 @@ type Props = {
 }
 
 export function InboxList({ conversations, selectedId, filter = 'all', onFilterChange, className }: Props) {
-  const { query, setQuery, q, results, failed } = useConversationSearch(conversations)
+  const listRef = useRef<HTMLDivElement>(null)
+  const { query, setQuery, q, results, failed } = useConversationSearch(conversations, listRef)
   const list = q ? (results ?? []) : conversations
   const searchRef = useRef<HTMLInputElement>(null)
   // ⌘K / Ctrl+K で検索欄へ
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return
+      // 検索欄が見えないときは、ブラウザの操作を奪わない
+      if (isHidden(listRef.current)) return
       e.preventDefault()
       searchRef.current?.focus()
       searchRef.current?.select()
@@ -69,6 +72,7 @@ export function InboxList({ conversations, selectedId, filter = 'all', onFilterC
 
   return (
     <div
+      ref={listRef}
       className={className ? `inbox-list ${className}` : 'inbox-list'}
       style={{
         background: 'var(--color-bg-raised)',

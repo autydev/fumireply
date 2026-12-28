@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 import { listConversationsFn, type ConversationSummary } from '../-lib/list-conversations.fn'
 
 const DEBOUNCE_MS = 300
@@ -13,8 +13,16 @@ export function resetSearch() {
   lastFound = null
 }
 
+// 狭い画面の会話画面では、一覧は CSS で非表示になる
+export function isHidden(el: Element | null) {
+  return el !== null && getComputedStyle(el).display === 'none'
+}
+
 // #87: 受信箱の検索。語がある間は、サーバーで探した結果を一覧にする
-export function useConversationSearch(conversations: ConversationSummary[]) {
+export function useConversationSearch(
+  conversations: ConversationSummary[],
+  listRef: RefObject<HTMLElement | null>,
+) {
   const [query, setQueryState] = useState(lastQuery)
   const [found, setFound] = useState<Found | null>(lastFound)
   const [failedFor, setFailedFor] = useState('')
@@ -25,6 +33,8 @@ export function useConversationSearch(conversations: ConversationSummary[]) {
     if (!q) return
     let stale = false
     const timer = setTimeout(() => {
+      // 見えない一覧のためには検索しない。見えるようになれば、次の読み込み直しで取る
+      if (isHidden(listRef.current)) return
       Promise.resolve(listConversationsFn({ data: { q } })).then(
         (result) => {
           if (stale) return
@@ -41,7 +51,7 @@ export function useConversationSearch(conversations: ConversationSummary[]) {
       stale = true
       clearTimeout(timer)
     }
-  }, [q, conversations])
+  }, [q, conversations, listRef])
 
   const setQuery = (value: string) => {
     lastQuery = value

@@ -186,6 +186,28 @@ describe('InboxList の検索 (#87)', () => {
     expect(await screen.findByRole('searchbox')).toHaveValue('')
   })
 
+  it('一覧が非表示の画面では、検索せず、Ctrl+K も奪わない', async () => {
+    const style = document.head.appendChild(document.createElement('style'))
+    style.textContent = '.inbox-list--in-thread { display: none; }'
+    const { InboxList } = await import('~/routes/(app)/inbox/-components/InboxList')
+    const { search } = await setup()
+    search.mockResolvedValue({ conversations: [] })
+    renderRoute({
+      path: '/inbox',
+      component: () => <InboxList conversations={[]} className="inbox-list--in-thread" />,
+      initialEntries: ['/inbox'],
+    })
+    const input = await screen.findByRole('searchbox', { hidden: true })
+
+    fireEvent.change(input, { target: { value: 'abc' } })
+    await new Promise((r) => setTimeout(r, 500))
+    const notPrevented = fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
+    style.remove()
+
+    expect(search).not.toHaveBeenCalled()
+    expect(notPrevented).toBe(true)
+  })
+
   it('Ctrl+K で検索欄に移る', async () => {
     const { view } = await setup()
     view()
