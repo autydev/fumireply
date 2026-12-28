@@ -215,7 +215,6 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
     })
   })
 
-  // 外部 (Messenger アプリなど) から返信済みの場合。以降のテストに影響するので最後に置く
   // #85: 遅れた自動生成が、あとから成功したとき
   describe('遅れた自動生成が成功したとき', () => {
     const job = (extra: object, sentAt: number) =>
@@ -257,6 +256,23 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
       expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
     })
 
+    it('会話を読んだ後に投入されたジョブの本文は書く', async () => {
+      const sleep = () => new Promise((resolve) => setTimeout(resolve, 20))
+      let newerJobSentAt = 0
+      // 会話を読んだ後、Anthropic を呼ぶ前に、次のジョブが投入される
+      vi.mocked(getSsmParameter).mockImplementationOnce(async () => {
+        await sleep()
+        newerJobSentAt = Date.now()
+        await sleep()
+        return 'key'
+      })
+      await job({}, Date.now() - 60_000)
+
+      create.mockResolvedValueOnce(reply('Newer.'))
+      await job({}, newerJobSentAt)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Newer.' })
+    })
+
     it('生成を待っている行には書く', async () => {
       await job({}, Date.now() - 60_000)
       expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
@@ -269,6 +285,7 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
     })
   })
 
+  // 外部 (Messenger アプリなど) から返信済みの場合。以降のテストに影響するので最後に置く
   it('返信対象がなく破棄するときは、failed の下書きも含めてハッシュを消す', async () => {
     await sql`delete from draft_metrics`
     await sql`insert into messages (tenant_id, conversation_id, direction, body, message_type, timestamp)

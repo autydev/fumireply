@@ -69,8 +69,8 @@ interface HistoryItem {
 const keepBodyVisibleStatus = sql`case when coalesce(${aiDrafts.body}, '') = '' then 'failed' else 'ready' end`
 
 // #85: 自動生成ジョブは、自分が投入されたあとに生成を始めて成功した本文を上書きしない。遅れた
-// ジョブが、再試行や指示つきの再生成の結果を消さないようにする。開始時刻は updated_at -
-// latency_ms で分かる。生成を待っている行と、失敗が残っている行には書く。
+// ジョブが、再試行や指示つきの再生成の結果を消さないようにする。開始時刻 (会話を読む前) は
+// updated_at - latency_ms で分かる。生成を待っている行と、失敗が残っている行には書く。
 function notGeneratedAfter(enqueuedAt: Date) {
   return or(
     eq(aiDrafts.status, 'pending'),
@@ -278,6 +278,10 @@ async function generateDraft(input: {
   // 005: capture latest inbound id seen at job start. After a successful regen
   // we re-check this to decide whether to self-enqueue an auto-batch follow-up.
   let latestInboundIdAtStart: string | null = null
+
+  // #85: 会話を読む前の時刻。これより後に届いた受信は、本文に含まれないことがある。
+  // latency_ms はここから測るので、読み取りと SSM の時間も含む
+  const startMs = Date.now()
 
   await withTenant(tenantId, async (tx) => {
     // Coalesce: a job always generates for the CURRENT latest unanswered batch,
@@ -494,7 +498,6 @@ async function generateDraft(input: {
   const apiKey = await getSsmParameter(ANTHROPIC_API_KEY_SSM)
   const anthropic = new Anthropic({ apiKey, timeout: ANTHROPIC_TIMEOUT_MS, maxRetries: 0 })
 
-  const startMs = Date.now()
   let update: AiDraftUpdate
 
   try {
@@ -539,7 +542,9 @@ async function generateDraft(input: {
     update = isRegenerate ? { status: 'ready', error } : { status: 'failed', error }
   }
 
-  const latencyMs = Date.now() - startMs
+  // updated_at - latency_ms が開始時刻になるように、同じ時点の値を書く
+  const finishedAt = new Date()
+  const latencyMs = finishedAt.getTime() - startMs
 
   // 5. Write result to the conversation's active draft. Target both 'pending' and
   // 'ready' so a regeneration (a later coalesced job) is not lost when an earlier
@@ -556,7 +561,7 @@ async function generateDraft(input: {
       ...update,
       ...(isRegenerate && !('body' in update) ? { status: keepBodyVisibleStatus } : {}),
       latencyMs,
-      updatedAt: new Date(),
+      updatedAt: finishedAt,
     }
     // #85: 自動生成の失敗で書くのは、生成を待っている行だけ。再試行がすでに成功していれば残す
     const writable = !isRegenerate && !('body' in update) ? ['pending'] : ['pending', 'ready']
