@@ -182,8 +182,14 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
         await sql`update ai_drafts set status = 'ready', body = 'Retry.'`
         throw rejected
       })
+      const info = vi.spyOn(console, 'info')
       await job({})
       expect(await draft()).toEqual({ status: 'ready', body: 'Retry.' })
+      // 書いていないので、保存のログは出さない
+      const events = info.mock.calls.map(([entry]) => (entry as { event?: string }).event)
+      expect(events).toContain('draft_persist_skipped')
+      expect(events).not.toContain('draft_persisted')
+      info.mockRestore()
     })
 
     it('最後の受信で想定外の失敗になっても、成功した下書きは残す', async () => {

@@ -211,7 +211,8 @@ async function processDraftJob(input: {
       })
     }
     console.info({
-      event: 'draft_persisted',
+      // #85: 書く下書きがなかったときは、保存したように見せない
+      event: terminalStatus ? 'draft_persisted' : 'draft_persist_skipped',
       conversationId,
       status: terminalStatus ?? update.status,
       latencyMs: null,
@@ -609,7 +610,7 @@ async function generateDraft(input: {
   }
 
   console.info({
-    event: 'draft_persisted',
+    event: persistedStatus ? 'draft_persisted' : 'draft_persist_skipped',
     conversationId,
     status: persistedStatus ?? update.status,
     latencyMs,

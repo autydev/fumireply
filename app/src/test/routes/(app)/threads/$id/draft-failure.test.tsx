@@ -128,6 +128,19 @@ describe('ReplyForm の下書き生成失敗', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('下書きの生成に失敗しました')
     expect(retryButton()).toBeEnabled()
   })
+  it('失敗を表示した後に再試行の本文が届いたら、失敗の表示を消す', async () => {
+    const serverSends = await renderForm({ body: '', status: 'failed', error: 'server_error' })
+    await act(async () => fireEvent.click(retryButton()!))
+    vi.mocked(getDraftStatusFn).mockResolvedValue({ status: 'failed', body: null, error: 'x' })
+    await flush(3_500)
+    expect(screen.getByRole('alert')).toHaveTextContent('下書きの生成に失敗しました')
+
+    await serverSends({ body: 'retried draft', status: 'ready', error: null })
+
+    expect(screen.getByRole('textbox', { name: '返信本文' })).toHaveValue('retried draft')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('本文のない下書きの再試行がタイムアウトしても、また再試行できる', async () => {
     const serverSends = await renderForm({ body: '', status: 'failed', error: 'server_error' })
 
