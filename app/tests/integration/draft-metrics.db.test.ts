@@ -22,6 +22,7 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
   let service: typeof import('~/server/services/draft-metrics')
   let consume: typeof import('~/server/services/consume-draft')
   let dismiss: typeof import('~/server/services/dismiss-draft')
+  let save: typeof import('~/routes/(app)/threads/$id/-lib/save-draft-body.server')
   let withTenant: typeof import('~/server/db/with-tenant').withTenant
 
   beforeAll(async () => {
@@ -50,6 +51,7 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
     service = await import('~/server/services/draft-metrics')
     consume = await import('~/server/services/consume-draft')
     dismiss = await import('~/server/services/dismiss-draft')
+    save = await import('~/routes/(app)/threads/$id/-lib/save-draft-body.server')
     ;({ withTenant } = await import('~/server/db/with-tenant'))
 
     await sql`insert into tenants (id, slug, name, plan, status) values (${TENANT}, 't', 'T', 'free', 'active')`
@@ -152,8 +154,31 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
     const old = await metric()
     const current = await metric()
     expect(await run({ ...shown, version: '200:5', metricId: old } as typeof shown)).toBe(false)
+    // 画面の版に計測の版がなければ、見ていない生成とみなす (#140)
+    expect(await run({ ...shown, version: '200:5' })).toBe(false)
 
     expect(await run({ ...shown, version: '200:5', metricId: current } as typeof shown)).toBe(true)
     expect(await status()).toBe('dismissed')
+  })
+  it('自動保存は、もとにした版が今も最新のときだけ書く (#140)', async () => {
+    await sql`delete from draft_metrics`
+    await sql`delete from ai_drafts`
+    const id = await draft('ready')
+    await sql`update ai_drafts set body = 'generated', latency_ms = 100, completion_tokens = 5 where id = ${id}`
+    const expected = { draftId: id, version: '100:5' }
+    const run = (body: string, value: typeof expected & { metricId?: string }) =>
+      withTenant(TENANT, (tx) =>
+        save.handleSaveDraftBody(tx, { conversationId: CONV, body, expected: value }),
+      )
+    const body = async () => (await sql`select body from ai_drafts where id = ${id}`)[0].body
+
+    expect(await run('edited', expected)).toEqual({ ok: true, saved: true })
+    // 同じ行に新しい版が書かれた後の、遅れた保存
+    await sql`update ai_drafts set body = 'regenerated', latency_ms = 200 where id = ${id}`
+    expect(await run('stale', expected)).toEqual({ ok: true, saved: false })
+    // 版の印が偶然同じでも、計測の版が替わっていれば書かない
+    await metric(id, null)
+    expect(await run('stale', { ...expected, version: '200:5' })).toEqual({ ok: true, saved: false })
+    expect(await body()).toBe('regenerated')
   })
 })

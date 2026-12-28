@@ -26,7 +26,7 @@ export function DraftBanner({
   initialStatus: 'pending' | 'ready' | 'failed'
   // 005: which timeout policy to use for this banner instance.
   mode?: Mode
-  onReady: (body: string, metricId?: string) => void
+  onReady: (body: string, metricId?: string, row?: { draftId: string; version: string }) => void
   // 005: failure / timeout signal so the parent can show a toast and re-enable
   // the regenerate button.
   onError?: (reason: ErrorReason, message?: string) => void
@@ -77,7 +77,10 @@ export function DraftBanner({
             return
           }
           if (result.body !== null) {
-            if (result.metricId) onReady(result.body, result.metricId)
+            const metricId = result.metricId ?? undefined
+            if (result.draftId && result.version) {
+              onReady(result.body, metricId, { draftId: result.draftId, version: result.version })
+            } else if (metricId) onReady(result.body, metricId)
             else onReady(result.body)
           }
           setVisible(false)

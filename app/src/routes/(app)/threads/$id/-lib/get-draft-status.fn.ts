@@ -5,6 +5,7 @@ import { authMiddleware } from '~/server/middleware/auth-middleware'
 import { aiDrafts } from '~/server/db/schema'
 import { withTenant } from '~/server/db/with-tenant'
 import { latestMetricId } from '~/server/services/draft-metric-lookup'
+import { draftVersion } from '~/server/services/dismiss-draft'
 
 const inputSchema = z.object({ conversationId: z.string().uuid() })
 
@@ -18,12 +19,15 @@ export type DraftStatus = {
   error: string | null
   // #116: 計測用の下書きの版の ID
   metricId?: string | null
+  // #140: 自動保存の版ガードに使う
+  draftId?: string
+  version?: string
 }
 
 export const getDraftStatusFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
   .inputValidator(inputSchema)
-  .handler(async ({ data, context }) => {
+  .handler(async ({ data, context }): Promise<DraftStatus> => {
     return withTenant(context.user.tenantId, async (tx) => {
       const rows = await tx
         .select({
@@ -31,6 +35,8 @@ export const getDraftStatusFn = createServerFn({ method: 'POST' })
           status: aiDrafts.status,
           body: aiDrafts.body,
           error: aiDrafts.error,
+          latencyMs: aiDrafts.latencyMs,
+          completionTokens: aiDrafts.completionTokens,
         })
         .from(aiDrafts)
         .where(
@@ -57,6 +63,8 @@ export const getDraftStatusFn = createServerFn({ method: 'POST' })
         body: rows[0].body ?? null,
         error: rows[0].error ?? null,
         ...(metricId ? { metricId } : {}),
+        draftId: rows[0].id,
+        version: draftVersion(rows[0]),
       }
     })
   })
