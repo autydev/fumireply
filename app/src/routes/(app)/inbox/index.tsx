@@ -5,7 +5,7 @@ import { InboxList } from './-components/InboxList'
 import { InboxIcon } from '~/components/ui/icons'
 import { m } from '~/paraglide/messages'
 
-type FilterKey = 'all' | 'unread' | 'draft' | 'overdue'
+type FilterKey = 'all' | 'unread' | 'overdue'
 
 export const Route = createFileRoute('/(app)/inbox/')({
   loader: async () => {

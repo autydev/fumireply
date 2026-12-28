@@ -1,8 +1,8 @@
 import { createServerFn } from '@tanstack/react-start'
-import { sql } from 'drizzle-orm'
+import { z } from 'zod'
 import { authMiddleware } from '~/server/middleware/auth-middleware'
-import { conversations } from '~/server/db/schema'
 import { withTenant } from '~/server/db/with-tenant'
+import { queryConversations, SEARCH_MAX_LENGTH } from './query-conversations.server'
 
 export type ConversationSummary = {
   id: string
@@ -16,36 +16,15 @@ export type ConversationSummary = {
   within_24h_window: boolean
 }
 
-type LastMessageInfo = { body: string | null; direction: string | null } | null
-
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000
-const DEFAULT_LIMIT = 50
 
 export const listConversationsFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  // #87: q があるときは、顧客名・PSID・本文の部分一致で絞る
+  .inputValidator(z.object({ q: z.string().max(SEARCH_MAX_LENGTH).optional() }).optional())
+  .handler(async ({ data, context }) => {
     const rows = await withTenant(context.user.tenantId, async (tx) => {
-      return tx
-        .select({
-          id: conversations.id,
-          customerPsid: conversations.customerPsid,
-          customerName: conversations.customerName,
-          lastMessageAt: conversations.lastMessageAt,
-          lastInboundAt: conversations.lastInboundAt,
-          createdAt: conversations.createdAt,
-          unreadCount: conversations.unreadCount,
-          // Single correlated subquery returns body+direction as JSON, avoiding two round-trips
-          lastMessageInfo: sql<LastMessageInfo>`(
-            SELECT json_build_object('body', body, 'direction', direction)
-            FROM messages
-            WHERE conversation_id = conversations.id
-            ORDER BY timestamp DESC LIMIT 1
-          )`,
-        })
-        .from(conversations)
-        // NULLS LAST: conversations with no messages yet sort below those with messages
-        .orderBy(sql`${conversations.lastMessageAt} DESC NULLS LAST`)
-        .limit(DEFAULT_LIMIT)
+      return queryConversations(tx, data?.q)
     })
 
     const now = Date.now()

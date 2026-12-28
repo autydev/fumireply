@@ -6,8 +6,6 @@ import { LanguageToggle } from './-components/LanguageToggle'
 import { checkConnectedPagesFn } from './onboarding/connect-page/-lib/check-connected-pages.fn'
 import {
   InboxIcon,
-  UsersIcon,
-  PackageIcon,
   SettingsIcon,
   LogOutIcon,
   ChevronDownIcon,
@@ -64,13 +62,11 @@ type NavItem = {
   key: string
   label: () => string
   icon: React.ComponentType<{ size?: number }>
-  href: NavHref | '#'
+  href: NavHref
 }
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'inbox', label: m.nav_inbox, icon: InboxIcon, href: '/inbox' },
-  { key: 'customers', label: m.nav_customers, icon: UsersIcon, href: '#' },
-  { key: 'products', label: m.nav_products, icon: PackageIcon, href: '#' },
   { key: 'settings', label: m.nav_settings, icon: SettingsIcon, href: '/settings' },
 ]
 
@@ -116,8 +112,7 @@ function Sidebar({ onLogout }: { onLogout: () => void }) {
       <nav>
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon
-          const isDisabled = item.href === '#'
-          const isActive = !isDisabled && location.pathname.startsWith(item.href)
+          const isActive = location.pathname.startsWith(item.href)
           const sharedStyle = {
             display: 'flex',
             alignItems: 'center',
@@ -131,24 +126,14 @@ function Sidebar({ onLogout }: { onLogout: () => void }) {
             boxShadow: isActive ? 'var(--shadow-xs)' : 'none',
             textDecoration: 'none',
             position: 'relative' as const,
-            cursor: isDisabled ? 'default' : 'pointer',
-            opacity: isDisabled ? 0.45 : 1,
+            cursor: 'pointer',
             transition: 'background 120ms, color 120ms',
-          }
-
-          if (isDisabled) {
-            return (
-              <span key={item.key} aria-disabled="true" style={sharedStyle}>
-                <Icon size={15} />
-                <span>{item.label()}</span>
-              </span>
-            )
           }
 
           return (
             <Link
               key={item.key}
-              to={item.href as NavHref}
+              to={item.href}
               style={sharedStyle}
               onMouseEnter={(e) => {
                 if (!isActive) {
@@ -299,8 +284,7 @@ function MobileBottomNav() {
     >
       {NAV_ITEMS.map((item) => {
         const Icon = item.icon
-        const isDisabled = item.href === '#'
-        const isActive = !isDisabled && location.pathname.startsWith(item.href)
+        const isActive = location.pathname.startsWith(item.href)
         const sharedStyle = {
           display: 'flex',
           flexDirection: 'column' as const,
@@ -313,20 +297,10 @@ function MobileBottomNav() {
           fontWeight: isActive ? 600 : 500,
           color: isActive ? 'var(--color-primary)' : 'var(--color-ink-3)',
           textDecoration: 'none',
-          opacity: isDisabled ? 0.4 : 1,
-        }
-
-        if (isDisabled) {
-          return (
-            <span key={item.key} aria-disabled="true" style={sharedStyle}>
-              <Icon size={19} />
-              <span>{item.label()}</span>
-            </span>
-          )
         }
 
         return (
-          <Link key={item.key} to={item.href as NavHref} style={sharedStyle}>
+          <Link key={item.key} to={item.href} style={sharedStyle}>
             <Icon size={19} />
             <span>{item.label()}</span>
           </Link>

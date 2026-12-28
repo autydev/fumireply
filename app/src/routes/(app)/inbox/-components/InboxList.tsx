@@ -1,11 +1,13 @@
+import { useEffect, useRef } from 'react'
 import { Link } from '@tanstack/react-router'
 import type { ConversationSummary } from '../-lib/list-conversations.fn'
 import { slaState, formatTime } from '../-lib/sla-helpers'
 import { Avatar } from '~/components/ui/avatar'
 import { SearchIcon, ClockIcon, InboxIcon } from '~/components/ui/icons'
 import { m } from '~/paraglide/messages'
+import { isHidden, useConversationSearch } from './useConversationSearch'
 
-type FilterKey = 'all' | 'unread' | 'draft' | 'overdue'
+type FilterKey = 'all' | 'unread' | 'overdue'
 
 type Props = {
   conversations: ConversationSummary[]
@@ -16,20 +18,38 @@ type Props = {
 }
 
 export function InboxList({ conversations, selectedId, filter = 'all', onFilterChange, className }: Props) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const { query, setQuery, q, results, failed } = useConversationSearch(conversations, listRef)
+  const list = q ? (results ?? []) : conversations
+  const searchRef = useRef<HTMLInputElement>(null)
+  // ⌘K / Ctrl+K で検索欄へ
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return
+      // 検索欄が見えないときは、ブラウザの操作を奪わない
+      if (isHidden(listRef.current)) return
+      e.preventDefault()
+      searchRef.current?.focus()
+      searchRef.current?.select()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   const filters: { key: FilterKey; label: string; count: number }[] = [
-    { key: 'all', label: m.inbox_filter_all(), count: conversations.length },
-    { key: 'unread', label: m.inbox_filter_unread(), count: conversations.filter((c) => c.unread_count > 0).length },
+    { key: 'all', label: m.inbox_filter_all(), count: list.length },
+    { key: 'unread', label: m.inbox_filter_unread(), count: list.filter((c) => c.unread_count > 0).length },
     {
       key: 'overdue',
       label: m.inbox_filter_overdue(),
-      count: conversations.filter((c) => {
+      count: list.filter((c) => {
         const s = slaState(c)
         return s === 'overdue' || s === 'warn'
       }).length,
     },
   ]
 
-  const filtered = conversations.filter((c) => {
+  const filtered = list.filter((c) => {
     if (filter === 'unread') return c.unread_count > 0
     if (filter === 'overdue') {
       const s = slaState(c)
@@ -38,8 +58,21 @@ export function InboxList({ conversations, selectedId, filter = 'all', onFilterC
     return true
   })
 
+  const emptyTitle = !q
+    ? conversations.length === 0
+      ? m.inbox_list_empty_title()
+      : m.inbox_list_filtered_empty()
+    : results === null
+      ? failed
+        ? m.inbox_search_failed()
+        : m.inbox_search_loading()
+      : results.length === 0
+        ? m.inbox_search_empty()
+        : m.inbox_list_filtered_empty()
+
   return (
     <div
+      ref={listRef}
       className={className ? `inbox-list ${className}` : 'inbox-list'}
       style={{
         background: 'var(--color-bg-raised)',
@@ -51,12 +84,10 @@ export function InboxList({ conversations, selectedId, filter = 'all', onFilterC
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 10 }}>
           <span style={{ fontSize: 15, fontWeight: 700 }}>{m.nav_inbox()}</span>
           <span style={{ fontSize: 11.5, color: 'var(--color-ink-3)', fontFamily: 'var(--font-mono)' }}>
-            {m.inbox_conversation_count({ count: conversations.length })}
+            {m.inbox_conversation_count({ count: list.length })}
           </span>
         </div>
-        {/* Search box (visual only) */}
-        <button
-          aria-label={m.inbox_search_aria()}
+        <label
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -67,14 +98,29 @@ export function InboxList({ conversations, selectedId, filter = 'all', onFilterC
             borderRadius: 8,
             cursor: 'text',
             width: '100%',
-            textAlign: 'left',
           }}
         >
           <SearchIcon size={13} />
-          <span style={{ fontSize: 12.5, color: 'var(--color-ink-4)' }}>{m.inbox_search_placeholder()}</span>
-          <span
+          <input
+            ref={searchRef}
+            type="search"
+            aria-label={m.inbox_search_aria()}
+            placeholder={m.inbox_search_placeholder()}
+            value={query}
+            maxLength={100}
+            onChange={(e) => setQuery(e.target.value)}
             style={{
-              marginLeft: 'auto',
+              flex: 1,
+              minWidth: 0,
+              border: 'none',
+              background: 'transparent',
+              fontSize: 12.5,
+              color: 'var(--color-ink)',
+            }}
+          />
+          <span
+            aria-hidden="true"
+            style={{
               fontSize: 10.5,
               fontFamily: 'var(--font-mono)',
               color: 'var(--color-ink-4)',
@@ -86,7 +132,7 @@ export function InboxList({ conversations, selectedId, filter = 'all', onFilterC
           >
             ⌘K
           </span>
-        </button>
+        </label>
       </div>
 
       {/* Filter chips */}
@@ -160,12 +206,12 @@ export function InboxList({ conversations, selectedId, filter = 'all', onFilterC
               marginBottom: 2,
             }}
           >
-            {conversations.length === 0 ? <InboxIcon size={22} /> : <SearchIcon size={20} />}
+            {!q && conversations.length === 0 ? <InboxIcon size={22} /> : <SearchIcon size={20} />}
           </div>
-          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-ink-2)' }}>
-            {conversations.length === 0 ? m.inbox_list_empty_title() : m.inbox_list_filtered_empty()}
+          <span role="status" style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-ink-2)' }}>
+            {emptyTitle}
           </span>
-          {conversations.length === 0 && (
+          {!q && conversations.length === 0 && (
             <span style={{ fontSize: 12, color: 'var(--color-ink-4)', lineHeight: 1.6, maxWidth: 210 }}>
               {m.inbox_list_empty_subtitle()}
             </span>

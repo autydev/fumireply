@@ -4,6 +4,7 @@ import { ConfirmDialog } from '~/components/ui/confirm-dialog'
 import { logoutFn } from '~/server/fns/logout.fn'
 import { m } from '~/paraglide/messages'
 import { hasQueuedSend, resetOutbox, trackSends } from './outbox'
+import { resetSearch } from '../inbox/-components/useConversationSearch'
 
 type Phase = 'idle' | 'confirm' | 'waiting' | 'failed' | 'timeout' | 'error'
 
@@ -33,6 +34,7 @@ export function useLogout() {
     }
     // ログアウトできてから消す。失敗したときは、送信の失敗の記録を残す
     resetOutbox()
+    resetSearch()
     try {
       await router.navigate({ to: '/login', search: { returnTo: undefined, error: undefined } })
       stop()
