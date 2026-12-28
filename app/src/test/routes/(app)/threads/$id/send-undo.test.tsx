@@ -429,12 +429,12 @@ describe('返信の送信の取り消し猶予', () => {
     expect(textbox()).toHaveValue('newer draft')
   })
   // 猶予中に下書き A が届いて、取り消した状態
-  async function holdDraftAndUndo(version?: { draftId: string; version: string }) {
+  async function holdDraftAndUndo() {
     const form = await renderForm()
     type('my reply')
     fireEvent.click(sendButton())
     await form.serverSends({
-      draft: { body: 'draft A', status: 'ready', error: null, ...version },
+      draft: { body: 'draft A', status: 'ready', error: null },
       inboundId: 'msg-2',
     })
     fireEvent.click(undoButton()!)
@@ -468,19 +468,13 @@ describe('返信の送信の取り消し猶予', () => {
 
   it('入力中の内容を残すと選んだら、保存を再開する', async () => {
     vi.mocked(saveDraftBodyFn).mockResolvedValue({ ok: true, saved: true })
-    await holdDraftAndUndo({ draftId: 'd1', version: 'v1' })
+    await holdDraftAndUndo()
 
     fireEvent.click(screen.getByRole('button', { name: '入力中の内容を残す' }))
     await flush(1_000)
 
     expect(replaceButton()).not.toBeInTheDocument()
-    expect(saveDraftBodyFn).toHaveBeenCalledWith({
-      data: {
-        conversationId: CONV_ID,
-        body: 'my reply',
-        expected: { draftId: 'd1', version: 'v1' },
-      },
-    })
+    expect(saveDraftBodyFn).toHaveBeenCalledWith({ data: { conversationId: CONV_ID, body: 'my reply' } })
   })
 
   it('画像だけ失敗しても、猶予中の新しい受信を知らせる', async () => {
