@@ -43,6 +43,14 @@ function makeConversation(): ConversationDetail['conversation'] {
   }
 }
 
+const readyDraft: ConversationDetail['latest_draft'] = {
+  body: 'AI draft',
+  status: 'ready',
+  error: null,
+  draftId: 'd1',
+  version: 'v1',
+}
+
 async function renderReplyForm(latestDraft: ConversationDetail['latest_draft']) {
   const { ReplyForm } = await import(
     '~/routes/(app)/threads/$id/-components/ReplyForm'
@@ -72,7 +80,7 @@ describe('ReplyForm auto-save (#83/#84)', () => {
 
   it('persists edits to the draft via saveDraftBodyFn and shows 保存済み', async () => {
     vi.mocked(saveDraftBodyFn).mockResolvedValue({ ok: true, saved: true })
-    await renderReplyForm({ body: 'AI draft', status: 'ready', error: null })
+    await renderReplyForm(readyDraft)
 
     const textarea = screen.getByRole('textbox', { name: '返信本文' })
     fireEvent.change(textarea, { target: { value: 'Edited by operator' } })
@@ -80,7 +88,11 @@ describe('ReplyForm auto-save (#83/#84)', () => {
     await waitFor(
       () => {
         expect(vi.mocked(saveDraftBodyFn)).toHaveBeenCalledWith({
-          data: { conversationId: CONV_ID, body: 'Edited by operator' },
+          data: {
+            conversationId: CONV_ID,
+            body: 'Edited by operator',
+            expected: { draftId: 'd1', version: 'v1' },
+          },
         })
       },
       { timeout: 3000 },
@@ -92,7 +104,7 @@ describe('ReplyForm auto-save (#83/#84)', () => {
 
   it('shows 保存に失敗しました + 再試行 on failure, and retry re-saves', async () => {
     vi.mocked(saveDraftBodyFn).mockRejectedValueOnce(new Error('network'))
-    await renderReplyForm({ body: 'AI draft', status: 'ready', error: null })
+    await renderReplyForm(readyDraft)
 
     const textarea = screen.getByRole('textbox', { name: '返信本文' })
     fireEvent.change(textarea, { target: { value: 'Edited then fails' } })
@@ -115,7 +127,7 @@ describe('ReplyForm auto-save (#83/#84)', () => {
 
   it('does NOT show 保存済み when the server reports saved:false (no ready draft to write)', async () => {
     vi.mocked(saveDraftBodyFn).mockResolvedValue({ ok: true, saved: false })
-    await renderReplyForm({ body: 'AI draft', status: 'ready', error: null })
+    await renderReplyForm(readyDraft)
 
     const textarea = screen.getByRole('textbox', { name: '返信本文' })
     fireEvent.change(textarea, { target: { value: 'Edited but nothing persisted' } })

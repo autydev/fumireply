@@ -53,6 +53,7 @@ export async function handleSaveDraftBody(
       and(
         eq(aiDrafts.conversationId, data.conversationId),
         eq(aiDrafts.status, 'ready'),
+        data.expected ? eq(aiDrafts.id, data.expected.draftId) : undefined,
       ),
     )
     .returning({ id: aiDrafts.id })

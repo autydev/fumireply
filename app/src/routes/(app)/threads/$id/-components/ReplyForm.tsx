@@ -154,16 +154,14 @@ export function ReplyForm({
     reset: resetSave,
   } = useAutoSave({
     save: async () => {
-      const base = baseRef.current
-      if (draftStatusRef.current !== 'ready' || !base) return false
-      const { draftId, version, metricId } = base
+      // 版が分からない下書きには書かない (#140)
+      const { draftId, version, metricId } = baseRef.current ?? {}
+      if (draftStatusRef.current !== 'ready' || !draftId || !version) return false
       const result = await saveDraftBodyFn({
         data: {
           conversationId,
           body: bodyRef.current,
-          ...(draftId && version
-            ? { expected: { draftId, version, ...(metricId ? { metricId } : {}) } }
-            : {}),
+          expected: { draftId, version, ...(metricId ? { metricId } : {}) },
         },
       })
       return result.saved
