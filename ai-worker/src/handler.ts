@@ -25,6 +25,8 @@ const DRAFT_BODY_SCHEMA = z.object({
   // 005: one-off regenerate jobs (from app's regenerate-draft.fn.ts)
   triggerType: z.enum(['regenerate']).optional(),
   instruction: z.string().max(1000).optional(),
+  // #85: 再生成を頼まれた下書き
+  draftId: z.string().uuid().optional(),
 })
 
 // Legacy { messageId } jobs enqueued before the conversation-scoped migration.
@@ -134,6 +136,7 @@ async function processDraftJob(input: {
   triggerMessageId?: string
   triggerType?: 'regenerate'
   instruction?: string
+  draftId?: string
   // 008: 1-based SQS delivery attempt (ApproximateReceiveCount) — drives the
   // unexpected-error handling below.
   receiveCount: number
@@ -192,7 +195,8 @@ async function processDraftJob(input: {
         .where(
           and(
             eq(aiDrafts.conversationId, conversationId),
-            inArray(aiDrafts.status, ['pending', 'ready']),
+            // #85: 自動生成の失敗で、あとから成功した下書きを壊さない
+            inArray(aiDrafts.status, isRegenerate ? ['pending', 'ready'] : ['pending']),
           ),
         )
         .returning({ status: aiDrafts.status })
@@ -223,10 +227,11 @@ async function generateDraft(input: {
   conversationId: string
   triggerMessageId?: string
   instruction?: string
+  draftId?: string
   tenantId: string
   isRegenerate: boolean
 }): Promise<void> {
-  const { conversationId, instruction, tenantId, isRegenerate } = input
+  const { conversationId, instruction, draftId, tenantId, isRegenerate } = input
 
   // 005: log the regenerate entry once we've resolved the tenant. instruction
   // body itself is NOT logged — only its length — to avoid leaking operator text.
@@ -531,21 +536,37 @@ async function generateDraft(input: {
   // 「最後に書いた本文」と「最新の版」は一致する。
   let persistedStatus: string | undefined
   await withTenant(tenantId, async (tx) => {
-    const [draft] = await tx
+    const values = {
+      ...update,
+      ...(isRegenerate && !('body' in update) ? { status: keepBodyVisibleStatus } : {}),
+      latencyMs,
+      updatedAt: new Date(),
+    }
+    // #85: 自動生成の失敗で書くのは、生成を待っている行だけ。再試行がすでに成功していれば残す
+    const writable = !isRegenerate && !('body' in update) ? ['pending'] : ['pending', 'ready']
+    let [draft] = await tx
       .update(aiDrafts)
-      .set({
-        ...update,
-        ...(isRegenerate && !('body' in update) ? { status: keepBodyVisibleStatus } : {}),
-        latencyMs,
-        updatedAt: new Date(),
-      })
+      .set(values)
       .where(
-        and(
-          eq(aiDrafts.conversationId, conversationId),
-          inArray(aiDrafts.status, ['pending', 'ready']),
-        ),
+        and(eq(aiDrafts.conversationId, conversationId), inArray(aiDrafts.status, writable)),
       )
       .returning({ id: aiDrafts.id, status: aiDrafts.status })
+
+    // #85: 再生成を待つ間に、遅れた自動生成の失敗で failed になることがある。
+    // 有効な下書きがほかになければ、頼まれた行に本文を書く
+    if (!draft && isRegenerate && draftId && 'body' in update) {
+      ;[draft] = await tx
+        .update(aiDrafts)
+        .set(values)
+        .where(
+          and(
+            eq(aiDrafts.id, draftId),
+            eq(aiDrafts.conversationId, conversationId),
+            eq(aiDrafts.status, 'failed'),
+          ),
+        )
+        .returning({ id: aiDrafts.id, status: aiDrafts.status })
+    }
     persistedStatus = draft?.status
 
     // #127: 生成中に破棄などで下書きがなくなった場合は、本文がどこにも出ないので記録しない。
@@ -684,6 +705,7 @@ async function processRecord(record: SQSRecord): Promise<void> {
       triggerMessageId: draftResult.data.triggerMessageId,
       triggerType: draftResult.data.triggerType,
       instruction: draftResult.data.instruction,
+      draftId: draftResult.data.draftId,
       receiveCount,
     })
     return
