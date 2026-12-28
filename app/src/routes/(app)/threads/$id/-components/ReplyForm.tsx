@@ -97,9 +97,17 @@ export function ReplyForm({
   // 入力欄の内容を残している間は true。この間の下書きは、反映せず保持する
   const keepTextRef = useRef(heldDraft !== null)
   // #140: 入力欄の内容がもとにしている下書き。自動保存は、この版にだけ書く
-  const baseRef = useRef<ServerDraft | null>(
-    latestDraft?.status === 'ready' && heldDraft === null ? latestDraft : null,
+  const initialBase =
+    latestDraft?.status === 'ready' && heldDraft === null ? latestDraft : null
+  const baseRef = useRef<ServerDraft | null>(initialBase)
+  // #141: 版のない下書きは自動保存できない。そのことを画面で分かるようにする
+  const [baseVersionless, setBaseVersionless] = useState(
+    initialBase !== null && (!initialBase.draftId || !initialBase.version),
   )
+  const setBase = useCallback((draft: ServerDraft | null) => {
+    baseRef.current = draft
+    setBaseVersionless(draft !== null && (!draft.draftId || !draft.version))
+  }, [])
   const [error, setError] = useState<string | null>(null)
   // 010: 添付 (画像) 状態
   const [attachment, setAttachment] = useState<Attachment | null>(null)
@@ -213,13 +221,13 @@ export function ReplyForm({
   const offerDraft = (draft: ServerDraft, replaceable: string) => {
     setDraftStatus('ready')
     if (draft.body === bodyRef.current) {
-      baseRef.current = draft
+      setBase(draft)
       presentDraft(draft.metricId)
       return
     }
     resetSave()
     if (bodyRef.current === replaceable && !sendPending()) {
-      baseRef.current = draft
+      setBase(draft)
       keepTextRef.current = false
       setHeldDraft(null)
       setBody(draft.body)
@@ -272,7 +280,7 @@ export function ReplyForm({
       keepTextRef.current = differs
       setHeldDraft(differs ? latestDraft : null)
       if (!differs) {
-        baseRef.current = latestDraft
+        setBase(latestDraft)
         presentDraft(latestDraft.metricId)
       }
       setDraftStatus('ready')
@@ -284,7 +292,7 @@ export function ReplyForm({
     if (awaited) {
       if (awaited.timedOut && latestDraft.error) {
         awaitedRef.current = null
-        baseRef.current = latestDraft
+        setBase(latestDraft)
         setError(m.reply_draft_regenerate_failed({ message: latestDraft.error }))
         setDraftStatus('ready')
       } else if (!awaited.draft || isNewerDraft(latestDraft, awaited.draft)) {
@@ -318,6 +326,7 @@ export function ReplyForm({
     latestInboundMessageId,
     resetSave,
     presentDraft,
+    setBase,
   ])
 
   // #116: 👍👎 を下書きの版に保存する (#87)
@@ -421,7 +430,7 @@ export function ReplyForm({
     const edited =
       awaited !== null && bodyRef.current !== awaited.body && bodyRef.current !== draftBody
     if (draftBody === bodyRef.current) {
-      baseRef.current = ready
+      setBase(ready)
       keepTextRef.current = false
       setHeldDraft(null)
       presentDraft(metricId)
@@ -429,7 +438,7 @@ export function ReplyForm({
       keepTextRef.current = true
       setHeldDraft(ready)
     } else {
-      baseRef.current = ready
+      setBase(ready)
       setHeldDraft(null)
       setBody(draftBody)
       presentDraft(metricId)
@@ -441,7 +450,7 @@ export function ReplyForm({
     setIsRegenerating(false)
     isRegeneratingRef.current = false
     regenStartBodyRef.current = ''
-  }, [resetSave, presentDraft, sendPending])
+  }, [resetSave, presentDraft, sendPending, setBase])
 
   // 005: handle regenerate failure / timeout from DraftBanner.
   const handleRegenerateError = useCallback(
@@ -687,7 +696,7 @@ export function ReplyForm({
       clearPresented()
       resetSave()
       setBody('')
-      baseRef.current = null
+      setBase(null)
       setDraftStatus(null)
       setHeldDraft(null)
       setAppliedLocally(false)
@@ -766,7 +775,7 @@ export function ReplyForm({
   // 保持した下書きは使わず、入力中の内容を下書きとして保存する
   const keepOwnText = () => {
     // 見比べて残すと決めたので、保持していた版に上書きする
-    baseRef.current = heldDraft
+    setBase(heldDraft)
     keepTextRef.current = false
     awaitedRef.current = null
     setHeldDraft(null)
@@ -775,7 +784,7 @@ export function ReplyForm({
   }
 
   const applyHeldDraft = (draft: ServerDraft) => {
-    baseRef.current = draft
+    setBase(draft)
     keepTextRef.current = false
     awaitedRef.current = null
     setHeldDraft(null)
@@ -830,7 +839,7 @@ export function ReplyForm({
         resetSave()
         setBody('')
         bodyRef.current = ''
-        baseRef.current = null
+        setBase(null)
         setDraftStatus(null)
         filledForInboundIdRef.current = latestInboundMessageId
         clearPresented()
@@ -1225,7 +1234,7 @@ export function ReplyForm({
           </div>
         )}
 
-        {appliedLocally && !hasDraft && body.trim() !== '' && (
+        {((appliedLocally && !hasDraft) || baseVersionless) && body.trim() !== '' && (
           <p
             role="status"
             style={{ margin: '0 14px 8px', fontSize: 12, color: 'var(--color-ink-3)' }}
