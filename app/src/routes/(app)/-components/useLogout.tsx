@@ -27,12 +27,18 @@ export function useLogout() {
     setPhase('waiting')
     try {
       await logoutFn()
-      // ログアウトできてから消す。失敗したときは、送信の失敗の記録を残す
-      resetOutbox()
+    } catch {
+      setPhase('error')
+      return
+    }
+    // ログアウトできてから消す。失敗したときは、送信の失敗の記録を残す
+    resetOutbox()
+    try {
       await router.navigate({ to: '/login', search: { returnTo: undefined, error: undefined } })
       stop()
     } catch {
-      setPhase('error')
+      // セッションはもう切れているので、画面には戻さず、ページごと読み込み直して移る (#141)
+      window.location.assign('/login')
     }
   }
 
