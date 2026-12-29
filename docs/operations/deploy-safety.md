@@ -1,6 +1,6 @@
 # デプロイ後の確認と戻し方
 
-`main` へのマージで Deploy App（`.github/workflows/deploy-app.yml`）が動き、app と 4 つの Lambda が本番 (review 環境) に自動で反映される (#149)。
+`main` へのマージで Deploy App（`.github/workflows/deploy-app.yml`）が動き、4 つの Lambda（app、webhook、ai-worker、keep-alive）と静的ファイルが本番 (review 環境) に自動で反映される (#149)。
 
 ## マージ前
 
@@ -9,11 +9,13 @@
 ## デプロイ後の監視
 
 1. `main` の CI と Deploy App が成功したことを確認する
-2. CloudWatch Logs で、デプロイ後のエラーを確認する（保持は 30 日）
+2. CloudWatch Logs で、デプロイ後のエラーを確認する（保持は 30 日。keep-alive だけ 365 日）
    - `/aws/lambda/fumireply-review-app`
    - `/aws/lambda/fumireply-review-webhook`
    - `/aws/lambda/fumireply-review-ai-worker`
-3. 不具合の検知は、1 時間ごとの定期確認（現状維持）
+   - `/aws/lambda/fumireply-review-keep-alive`（1 日 1 回の実行。DB に接続できないことに気づくための処理）
+3. CloudWatch で、上の 4 つの Lambda の `Errors` メトリクスが、デプロイ後に 0 であることを確認する
+4. 不具合の検知は、1 時間ごとの定期確認（現状維持）
 
 ## 本番スモークテスト（手動）
 

@@ -28,11 +28,14 @@ Read the current plan for technology stack, project structure, and workflow conv
 
 ### 人間必須パス
 次に触れる PR は本人の指示を待つ。パスは目安で、一覧にないファイルでも内容が当てはまれば同じ扱い。
-- 認証: `app/src/routes/(auth)/`、`app/src/server/middleware/auth-middleware.ts`、`app/src/server/services/auth*.ts` と `crypto.ts`
-- webhook 署名: `webhook/src/signature.ts`、`app/src/routes/api/data-deletion/`（署名の検証）
+- 認証: `app/src/routes/(auth)/`、`app/src/server/middleware/auth-middleware.ts`、`app/src/server/services/auth*.ts` と `crypto.ts`、`app/src/server/fns/logout.fn.ts`
+- Facebook 接続とトークンの扱い: `app/src/routes/(app)/onboarding/connect-page/-lib/`
+- テナント分離: `with-tenant.ts`（`app/src/server/db/`、`webhook/src/db/`、`ai-worker/src/db/`）
+- webhook 署名: `webhook/src/signature.ts`、`app/src/routes/api/data-deletion/`（署名の検証）、`webhook/src/handler.ts` の署名検証の呼び出し（`verifySignature`）とトークンの復号（`decryptToken`）
 - migration: `app/src/server/db/migrations/`
 - terraform: `terraform/`
-- workflow: `.github/workflows/`
+- workflow と GitHub の設定: `.github/`（workflow、dependabot、Copilot の指示、Issue テンプレートを含む）
+- このルール自体とエージェントの設定: `CLAUDE.md`、`.claude/`、`docs/operations/deploy-safety.md`
 - プロンプト: `ai-worker/src/prompt.ts`、`ai-worker/src/handler.ts` と `summary.ts` と `app/src/server/services/anthropic.ts` のプロンプト組み立て
 - Bedrock・生成層・モデル: モデル ID の指定（上の 3 ファイルと `terraform/modules/ai-worker-lambda/`）、Bedrock への切替
 - 依存のメジャー更新
@@ -41,7 +44,7 @@ Read the current plan for technology stack, project structure, and workflow conv
 次の 3 条件をすべて満たす PR は、布丁 (Muse) の判断でマージできる。満たさない PR は本人の指示を待つ。
 1. 人間必須パスに触れていない
 2. レビューの指摘で、高と中が 0 件
-3. CI が成功
+3. CI が成功。`webhook/` か `ai-worker/` を変えた場合は、その型チェックとテストの成功結果も PR にある（CI は実行しないため）
 
 `main` へのマージは本番に自動デプロイされる。
 
