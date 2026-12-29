@@ -53,10 +53,23 @@ describe('deleteConversationMedia', () => {
     await expect(deleteConversationMedia(CONVS)).rejects.toThrow('AccessDenied')
   })
 
-  it('バケットが未設定なら S3 を呼ばない', async () => {
+  it('バケットが未設定なら、削除できたことにせず例外にする', async () => {
     vi.stubEnv('MEDIA_BUCKET_NAME', '')
 
-    expect(await deleteConversationMedia(CONVS)).toBe(0)
+    await expect(deleteConversationMedia(CONVS)).rejects.toMatchObject({ name: 'media_bucket_not_configured' })
     expect(s3.calls()).toHaveLength(0)
+  })
+
+  it('期限を過ぎたら、次の一覧を呼ばずに例外にする', async () => {
+    await expect(deleteConversationMedia(CONVS, { deadline: Date.now() })).rejects.toMatchObject({
+      name: 'media_delete_timeout',
+    })
+    expect(s3.calls()).toHaveLength(0)
+  })
+
+  it('続きがあるのにトークンがなければ、成功にしない', async () => {
+    s3.on(ListObjectsV2Command).resolves({ Contents: [{ Key: 'k' }], IsTruncated: true })
+
+    await expect(deleteConversationMedia(CONVS)).rejects.toThrow('media_delete_failed')
   })
 })

@@ -18,6 +18,7 @@ const CONV = 'bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb'
 const mockDeleteMedia = vi.fn<(c: unknown) => Promise<number>>()
 vi.mock('~/routes/api/data-deletion/-lib/delete-conversation-media', () => ({
   deleteConversationMedia: mockDeleteMedia,
+  conversationMediaPrefix: (c: { id: string; tenantId: string }) => `${c.tenantId}/${c.id}/`,
 }))
 
 describe.skipIf(!ADMIN_URL)('deleteUserData (実 DB)', () => {
@@ -84,7 +85,9 @@ describe.skipIf(!ADMIN_URL)('deleteUserData (実 DB)', () => {
 
     await deleteUserData('psid', 'salt')
 
-    expect(mockDeleteMedia).toHaveBeenLastCalledWith([{ id: CONV, tenantId: TENANT }])
+    expect(mockDeleteMedia).toHaveBeenLastCalledWith([{ id: CONV, tenantId: TENANT }], {
+      deadline: expect.any(Number),
+    })
     expect(await count('conversations')).toBe(0)
     expect(await count('messages')).toBe(0)
     expect(await count('deletion_log')).toBe(1)
