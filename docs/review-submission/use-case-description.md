@@ -1,5 +1,7 @@
 # Use Case Description — Fumireply
 
+> **注 (#124):** この文書の `v19.0` は作成時点の記録です。現在のコードは v27.0 です（[更新手順](../operations/graph-api-version.md)）。App Review に再提出するときは、本文の版を v27.0 に直してください。
+
 **Submitted to**: Meta App Review
 **App name**: Fumireply
 **App ID**: _(申請時に確定する Meta App ID をここに記入)_

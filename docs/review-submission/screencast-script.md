@@ -1,5 +1,7 @@
 # Screencast Script — Fumireply Meta App Review
 
+> **注 (#124):** この文書の `v19.0` は作成時点の記録です。現在のコードは v27.0 です（[更新手順](../operations/graph-api-version.md)）。撮り直すときは、字幕の版を v27.0 に直してください。
+
 **目標尺**: 2:55（最大 4 分 / spec SC-004）
 **Format**: 1920×1080, MP4 (H.264), 字幕は焼き込み（**英語**）
 **Recording**: macOS QuickTime → DaVinci Resolve で字幕付与

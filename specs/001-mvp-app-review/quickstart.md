@@ -1,5 +1,7 @@
 # Quickstart: MVP for Meta App Review
 
+> **注 (#124):** この文書の `v19.0` は作成時点の記録です。現在のコードは v27.0 です（[更新手順](../../docs/operations/graph-api-version.md)）。下のコマンドを実行するときは、v27.0 に読み替えてください。
+
 **Feature**: `001-mvp-app-review`
 **Audience**: 開発着手する開発者 / 審査準備を進める申請者
 **Updated**: 2026-04-30 (Supabase + Anthropic API 構成)

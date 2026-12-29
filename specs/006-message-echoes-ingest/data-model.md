@@ -33,7 +33,7 @@
 
 ### `conversations` (再利用、変更なし)
 
-`(page_id, customer_psid)` UNIQUE が UPSERT に既に有効。echo 経路では `customer_psid = event.recipient.id` を渡す ([research.md R2](./research.md#r2-会話解決-recipientid-ベースの-upsert))。`last_inbound_at` / `last_message_at` / `unread_count` / `customer_name` は echo 経路では触らない ([research.md R3](./research.md#r3-echo-経路で発火させない副作用の明示))。
+`(page_id, customer_psid)` UNIQUE が UPSERT に既に有効。echo 経路では `customer_psid = event.recipient.id` を渡す ([research.md R2](./research.md#r2-会話解決-recipientid-ベースの-upsert))。`last_inbound_at` / `last_message_at` / `unread_count` / `customer_name` は echo 経路では触らない ([research.md R3](./research.md#r3-echo-経路で発火させない副作用の明示))。**注 (#74):** `customer_name` だけは、名前がなく、その echo がこのアプリから送ったメッセージでない場合に、echo 経路でも取得して保存する ([contracts/echo-pipeline.md](./contracts/echo-pipeline.md))。
 
 ---
 
