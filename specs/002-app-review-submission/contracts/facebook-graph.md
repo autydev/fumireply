@@ -1,5 +1,7 @@
 # Contract: Facebook Graph API（Page Connection 関連）
 
+> **注 (#124):** この文書の `v19.0` は作成時点の記録です。現在のコードは v27.0 です（[更新手順](../../../docs/operations/graph-api-version.md)）。
+
 **Feature**: `002-app-review-submission`
 **Date**: 2026-05-06
 **API バージョン**: `v19.0`（001 と統一）

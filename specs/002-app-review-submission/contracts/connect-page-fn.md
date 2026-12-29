@@ -1,5 +1,7 @@
 # Contract: Connect Page Server Functions
 
+> **注 (#124):** この文書の `v19.0` は作成時点の記録です。現在のコードは v27.0 です（[更新手順](../../../docs/operations/graph-api-version.md)）。
+
 **Feature**: `002-app-review-submission`
 **Date**: 2026-05-06
 **実装方式**: TanStack Start `createServerFn`（既存パターン）

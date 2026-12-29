@@ -1,5 +1,7 @@
 # Phase 0: Research & Decision Log
 
+> **注 (#124):** この文書の `v19.0` は作成時点の記録です。現在のコードは v27.0 です（[更新手順](../../docs/operations/graph-api-version.md)）。
+
 **Feature**: MVP for Meta App Review Submission
 **Branch**: `001-mvp-app-review`
 **Date**: 2026-04-20

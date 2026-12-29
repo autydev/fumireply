@@ -1,5 +1,7 @@
 # Contract: Meta Send API (Outbound)
 
+> **注 (#124):** この文書の `v19.0` は作成時点の記録です。現在のコードは v27.0 です（[更新手順](../../../docs/operations/graph-api-version.md)）。
+
 **Direction**: This app → Meta Graph API
 **Spec reference**: FR-005, FR-006, FR-007, FR-008
 **External spec**: https://developers.facebook.com/docs/messenger-platform/send-messages
