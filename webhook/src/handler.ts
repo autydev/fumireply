@@ -50,7 +50,7 @@ function decryptToken(blob: Buffer, masterKey: Buffer): string {
 async function fetchCustomerName(psid: string, pageAccessToken: string): Promise<string | null> {
   try {
     const res = await fetch(
-      `${GRAPH_API_BASE}/${psid}?fields=name&access_token=${pageAccessToken}`,
+      `${GRAPH_API_BASE}/${psid}?fields=name,first_name,last_name&access_token=${pageAccessToken}`,
       { signal: AbortSignal.timeout(5000) },
     )
     if (!res.ok) {
@@ -58,12 +58,13 @@ async function fetchCustomerName(psid: string, pageAccessToken: string): Promise
       console.error('fetch_customer_name_api_error', { psid, status: res.status, body: errBody })
       return null
     }
-    const data = (await res.json()) as { name?: string }
-    if (typeof data.name !== 'string') {
+    const data = (await res.json()) as { name?: string; first_name?: string; last_name?: string }
+    const name = data.name || [data.first_name, data.last_name].filter(Boolean).join(' ')
+    if (!name) {
       console.warn('fetch_customer_name_no_name_field', { psid, data })
       return null
     }
-    return data.name
+    return name
   } catch (err) {
     console.error('fetch_customer_name_network_error', { psid, err })
     return null
@@ -347,6 +348,32 @@ async function upsertConversation(
   return conv
 }
 
+// 名前のない会話の顧客名を取得して保存する。失敗しても受信は止めない。
+// API 呼び出しの間 DB 接続を持たないように、トランザクションの外で呼ぶ。
+async function storeCustomerName(input: {
+  tenantId: string
+  conversationId: string
+  psid: string
+  pageAccessTokenEncrypted: Buffer
+}): Promise<void> {
+  const { tenantId, conversationId, psid, pageAccessTokenEncrypted } = input
+  try {
+    const masterKey = await getMasterKey()
+    const pageAccessToken = decryptToken(pageAccessTokenEncrypted, masterKey)
+    const name = await fetchCustomerName(psid, pageAccessToken)
+    if (name) {
+      await withTenant(tenantId, async (tx) => {
+        await tx
+          .update(conversations)
+          .set({ customerName: name })
+          .where(eq(conversations.id, conversationId))
+      })
+    }
+  } catch (err) {
+    console.error('fetch_customer_name_failed', { psid, err })
+  }
+}
+
 interface TxResult {
   conversationId: string
   newMessageId: string | null
@@ -430,7 +457,11 @@ async function processMessagingEvent(
           inserted: sql<boolean>`(xmax = 0)`,
         })
       // conv.id を会話 ID として返す。messages.id (= inserted[0].id) ではない点に注意。
-      return { conversationId: conv.id, inserted: inserted[0]?.inserted ?? false }
+      return {
+        conversationId: conv.id,
+        inserted: inserted[0]?.inserted ?? false,
+        needsNameFetch: !conv.customerName,
+      }
     })
 
     if (outcome?.inserted) {
@@ -449,6 +480,16 @@ async function processMessagingEvent(
         conversationId: outcome.conversationId,
         mid,
         pageId: pageUuid,
+      })
+    }
+    // #74: ページから先に送った会話は inbound がまだなく、名前を取得する機会がない。
+    // 自分の送信の echo は送信のたびに来るので、外部送信を取り込んだときだけ呼ぶ。
+    if (outcome?.inserted && outcome.needsNameFetch) {
+      await storeCustomerName({
+        tenantId,
+        conversationId: outcome.conversationId,
+        psid: recipientPsid,
+        pageAccessTokenEncrypted,
       })
     }
     return null
@@ -588,24 +629,13 @@ async function processMessagingEvent(
 
   if (!txResult) return null
 
-  // Fetch and store the sender's name only for new conversations (customerName is null).
-  // Done outside the transaction to avoid holding a DB connection during the API call.
   if (txResult.needsNameFetch) {
-    try {
-      const masterKey = await getMasterKey()
-      const pageAccessToken = decryptToken(pageAccessTokenEncrypted, masterKey)
-      const name = await fetchCustomerName(psid, pageAccessToken)
-      if (name) {
-        await withTenant(tenantId, async (tx) => {
-          await tx
-            .update(conversations)
-            .set({ customerName: name })
-            .where(eq(conversations.id, txResult.conversationId))
-        })
-      }
-    } catch (err) {
-      console.error('fetch_customer_name_failed', { psid, err })
-    }
+    await storeCustomerName({
+      tenantId,
+      conversationId: txResult.conversationId,
+      psid,
+      pageAccessTokenEncrypted,
+    })
   }
 
   if (!txResult.newMessageId) return null

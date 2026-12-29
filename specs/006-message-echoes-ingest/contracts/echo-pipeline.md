@@ -120,7 +120,7 @@ if (msg.is_echo) {
 | `conversations.lastInboundAt` 更新 | しない |
 | `conversations.lastMessageAt` 更新 | しない (本リリースのスコープ外) |
 | `conversations.unreadCount` 加算 | しない |
-| `conversations.customerName` 取得 (Graph API) | しない |
+| `conversations.customerName` 取得 (Graph API) | 外部送信を新規に取り込み、名前がないときだけ取得する (#74 で変更。当初は「しない」) |
 | `ai_drafts` への書き込み / SQS 送信 | しない |
 | Summary trigger (`maybeEnqueueSummaryJob`) | しない |
 | stale-pending guard 評価 | しない |

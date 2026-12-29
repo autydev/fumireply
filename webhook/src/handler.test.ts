@@ -1,5 +1,5 @@
-import { createHmac } from 'node:crypto'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createCipheriv, createHmac, randomBytes } from 'node:crypto'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs'
 import type { APIGatewayProxyEventV2, SQSEvent } from 'aws-lambda'
@@ -40,6 +40,7 @@ const {
     AWS_REGION: 'ap-northeast-1',
     MEDIA_BUCKET_NAME: 'test-media-bucket',
     INGEST_QUEUE_URL: '',
+    MASTER_KEY_SSM_PATH: '',
   },
 }))
 
@@ -599,7 +600,7 @@ describe('POST /api/webhook — message_echoes (006)', () => {
       infoSpy.mockRestore()
     })
 
-    it('T014: echo は SQS / Summary trigger / customerName fetch を起動しない', async () => {
+    it('T014: echo は SQS / Summary trigger を起動しない', async () => {
       setupEchoTx({ inserted: true })
       sqsMock.on(SendMessageCommand).resolves({})
 
@@ -1372,3 +1373,107 @@ describe('ingest キューの処理 (#114)', () => {
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1)
   })
 })
+
+// #74: 顧客名の取得。マスターキーはモジュール内にキャッシュされるので、読み込み直して使う。
+describe('customer name fetch (#74)', () => {
+  const MASTER_KEY = randomBytes(32)
+  const fetchMock = vi.fn()
+  let freshHandler: typeof handler
+  const names: unknown[] = []
+
+  function encryptToken(token: string): Buffer {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', MASTER_KEY, iv)
+    const body = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
+    return Buffer.concat([iv, cipher.getAuthTag(), body])
+  }
+
+  function setupNameTx(opts: { inserted: boolean; customerName: string | null }) {
+    mockWithTenant.mockImplementation(async (_t: string, cb: (tx: unknown) => Promise<unknown>) => {
+      let returningIdx = 0
+      const returning = [
+        [{ id: CONV_UUID, customerName: opts.customerName }],
+        [{ id: NEW_MSG_UUID, inserted: opts.inserted }],
+      ]
+      const builder: Record<string, unknown> = {}
+      Object.assign(builder, {
+        insert: () => builder,
+        values: () => builder,
+        onConflictDoUpdate: () => builder,
+        returning: async () => returning[returningIdx++] ?? [],
+        update: () => builder,
+        set: (v: unknown) => {
+          names.push(v)
+          return builder
+        },
+        where: async () => undefined,
+      })
+      return cb(builder)
+    })
+  }
+
+  beforeAll(async () => {
+    vi.resetModules()
+    freshHandler = (await import('./handler')).handler
+  })
+
+  beforeEach(() => {
+    names.length = 0
+    mockEnv.MASTER_KEY_SSM_PATH = '/fumireply/test/master-key'
+    mockSsm.mockImplementation(async (path: string) =>
+      path === mockEnv.MASTER_KEY_SSM_PATH ? MASTER_KEY.toString('base64') : APP_SECRET,
+    )
+    mockDbAdminWhere.mockResolvedValue([
+      { tenantId: TENANT_ID, id: PAGE_UUID, pageAccessTokenEncrypted: encryptToken('page-token') },
+    ])
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  const respond = (body: object) => fetchMock.mockResolvedValue(new Response(JSON.stringify(body)))
+
+  it('外部送信の echo で名前のない会話は、相手の名前を取得して保存する', async () => {
+    setupNameTx({ inserted: true, customerName: null })
+    respond({ name: 'Taro Yamada' })
+
+    await freshHandler(makePostEvent(echoTextPayload))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0][0])).toContain(
+      `/${CUSTOMER_PSID}?fields=name,first_name,last_name&`,
+    )
+    expect(names).toEqual([{ customerName: 'Taro Yamada' }])
+  })
+
+  it('name がなければ first_name と last_name から組み立てる', async () => {
+    setupNameTx({ inserted: true, customerName: null })
+    respond({ first_name: 'Peter', last_name: 'Chang' })
+
+    await freshHandler(makePostEvent(echoTextPayload))
+
+    expect(names).toEqual([{ customerName: 'Peter Chang' }])
+  })
+
+  it('どの項目もなければ保存しない', async () => {
+    setupNameTx({ inserted: true, customerName: null })
+    respond({ id: CUSTOMER_PSID })
+
+    await freshHandler(makePostEvent(echoTextPayload))
+
+    expect(names).toEqual([])
+  })
+
+  it.each([
+    ['自分の送信の echo', { inserted: false, customerName: null }],
+    ['名前がある会話', { inserted: true, customerName: 'Known' }],
+  ])('%sでは取得しない', async (_label, opts) => {
+    setupNameTx(opts)
+
+    await freshHandler(makePostEvent(echoTextPayload))
+
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
