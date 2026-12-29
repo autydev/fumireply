@@ -161,6 +161,22 @@ describe('下書きの版と自動保存', () => {
 
     expect(saveDraftBodyFn).not.toHaveBeenCalled()
     expect(screen.queryByText('保存済み')).not.toBeInTheDocument()
+    // #141: 保存されないことが画面で分かる
+    expect(screen.getByText('この内容は自動保存されません。')).toBeInTheDocument()
+  })
+
+  it('版のない下書きを選んで編集したら、自動保存されないと表示する', async () => {
+    const serverSends = await renderForm(version('v1', 'first'))
+    type('my edit')
+    await serverSends({ body: 'second', status: 'ready', error: null })
+    fireEvent.click(replaceButton()!)
+    expect(textbox()).toHaveValue('second')
+
+    type('second, edited')
+    await flush(1_000)
+
+    expect(saveDraftBodyFn).not.toHaveBeenCalled()
+    expect(screen.getByText('この内容は自動保存されません。')).toBeInTheDocument()
   })
 
   it('ポーリングで届いた下書きの版で保存する', async () => {
