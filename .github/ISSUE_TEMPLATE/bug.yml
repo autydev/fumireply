@@ -36,3 +36,14 @@ body:
         - ログ
     validations:
       required: true
+  - type: dropdown
+    id: human_paths
+    attributes:
+      label: 人間必須パスに触れますか
+      description: 認証、webhook 署名、migration、terraform、workflow、プロンプト、Bedrock、依存のメジャー更新（定義は CLAUDE.md）。
+      options:
+        - 触れない
+        - 触れる
+        - まだ分からない
+    validations:
+      required: true

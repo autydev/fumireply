@@ -43,7 +43,7 @@ Read the current plan for technology stack, project structure, and workflow conv
 ### 軽い PR のマージ
 次の 3 条件をすべて満たす PR は、布丁 (Muse) の判断でマージできる。満たさない PR は本人の指示を待つ。
 1. 人間必須パスに触れていない
-2. レビューの指摘で、高と中が 0 件
+2. Claude のレビューと布丁の独立レビューの**両方**が今の head で完了していて、どちらも高と中が 0 件
 3. CI が成功。`webhook/` か `ai-worker/` を変えた場合は、その型チェックとテストの成功結果も PR にある（CI は実行しないため）
 
 `main` へのマージは本番に自動デプロイされる。
