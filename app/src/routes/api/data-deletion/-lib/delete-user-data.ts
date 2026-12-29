@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { dbAdmin } from '~/server/db/client'
 import { conversations, deletionLog } from '~/server/db/schema'
+import { deleteConversationMedia } from './delete-conversation-media'
 
 export interface DeleteUserDataResult {
   confirmationCode: string
@@ -28,9 +29,13 @@ export async function deleteUserData(
     const deleted = await tx
       .delete(conversations)
       .where(eq(conversations.customerPsid, psid))
-      .returning({ tenantId: conversations.tenantId })
+      .returning({ id: conversations.id, tenantId: conversations.tenantId })
 
     if (deleted.length === 0) return
+
+    // 添付は S3 にあり cascade で消えない (#78)。ここで失敗したら例外で DB の
+    // 削除も戻し、削除できていないのに完了を返さないようにする。
+    await deleteConversationMedia(deleted)
 
     await tx.insert(deletionLog).values({
       tenantId: deleted[0].tenantId,

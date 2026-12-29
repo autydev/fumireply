@@ -121,8 +121,11 @@ export async function handleDataDeletion(request: Request): Promise<Response> {
   try {
     const result = await deleteUserData(psid, hashSalt)
     confirmationCode = result.confirmationCode
-  } catch {
-    return new Response('Database error', { status: 500 })
+  } catch (err) {
+    console.error(
+      JSON.stringify({ event: 'data_deletion_failed', error: err instanceof Error ? err.name : 'unknown' }),
+    )
+    return new Response('Deletion failed', { status: 500 })
   }
 
   const statusUrl = new URL(`/data-deletion-status/${confirmationCode}`, appOrigin).toString()

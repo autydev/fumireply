@@ -26,6 +26,11 @@ vi.mock('~/server/db/client', () => ({
   dbAdmin: mockDbAdmin,
 }))
 
+const mockDeleteMedia = vi.fn().mockResolvedValue(0)
+vi.mock('./delete-conversation-media', () => ({
+  deleteConversationMedia: mockDeleteMedia,
+}))
+
 // ---------------------------------------------------------------------------
 
 // Import AFTER mocks are registered
@@ -108,5 +113,27 @@ describe('deleteUserData', () => {
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({ psidHash: expectedHash }),
     )
+  })
+})
+
+// #78: 添付は S3 にあるので、行と一緒に消す
+describe('deleteUserData の添付削除', () => {
+  const rows = [{ id: 'conv-1', tenantId: TEST_TENANT_ID }]
+
+  it('削除した会話の添付を削除する', async () => {
+    mockDeleteReturning.mockResolvedValueOnce(rows)
+
+    await deleteUserData(TEST_PSID, HASH_SALT)
+
+    expect(mockDeleteMedia).toHaveBeenCalledWith(rows)
+  })
+
+  it('添付の削除に失敗したら例外にし、削除の記録を残さない', async () => {
+    mockDeleteReturning.mockResolvedValueOnce(rows)
+    mockDeleteMedia.mockRejectedValueOnce(new Error('media_delete_failed'))
+
+    await expect(deleteUserData(TEST_PSID, HASH_SALT)).rejects.toThrow('media_delete_failed')
+
+    expect(mockInsertValues).not.toHaveBeenCalled()
   })
 })
