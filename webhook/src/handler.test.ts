@@ -1,5 +1,5 @@
-import { createHmac } from 'node:crypto'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createCipheriv, createHmac, randomBytes } from 'node:crypto'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mockClient } from 'aws-sdk-client-mock'
 import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs'
 import type { APIGatewayProxyEventV2, SQSEvent } from 'aws-lambda'
@@ -40,6 +40,7 @@ const {
     AWS_REGION: 'ap-northeast-1',
     MEDIA_BUCKET_NAME: 'test-media-bucket',
     INGEST_QUEUE_URL: '',
+    MASTER_KEY_SSM_PATH: '',
   },
 }))
 
@@ -599,7 +600,7 @@ describe('POST /api/webhook — message_echoes (006)', () => {
       infoSpy.mockRestore()
     })
 
-    it('T014: echo は SQS / Summary trigger / customerName fetch を起動しない', async () => {
+    it('T014: echo は SQS / Summary trigger を起動しない', async () => {
       setupEchoTx({ inserted: true })
       sqsMock.on(SendMessageCommand).resolves({})
 
@@ -1370,5 +1371,161 @@ describe('ingest キューの処理 (#114)', () => {
     await expect(handler(makeQueueEvent(JSON.stringify(payload)))).rejects.toThrow('db down')
 
     expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(1)
+  })
+})
+
+// #74: 顧客名の取得。マスターキーはモジュール内にキャッシュされるので、読み込み直して使う。
+describe('customer name fetch (#74)', () => {
+  const MASTER_KEY = randomBytes(32)
+  const fetchMock = vi.fn()
+  let freshHandler: typeof handler
+  const names: unknown[] = []
+  const targets: unknown[][] = []
+
+  function encryptToken(token: string): Buffer {
+    const iv = randomBytes(12)
+    const cipher = createCipheriv('aes-256-gcm', MASTER_KEY, iv)
+    const body = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
+    return Buffer.concat([iv, cipher.getAuthTag(), body])
+  }
+
+  function setupNameTx(opts: {
+    inserted?: boolean
+    sentByAuthUid?: string | null
+    customerName?: string | null
+  }) {
+    const { inserted = true, sentByAuthUid = null, customerName = null } = opts
+    mockWithTenant.mockImplementation(async (_t: string, cb: (tx: unknown) => Promise<unknown>) => {
+      let returningIdx = 0
+      const returning = [
+        [{ id: CONV_UUID, customerName }],
+        [{ id: NEW_MSG_UUID, inserted, sentByAuthUid }],
+      ]
+      let pending: unknown
+      const builder: Record<string, unknown> = {}
+      Object.assign(builder, {
+        insert: () => builder,
+        values: () => builder,
+        onConflictDoUpdate: () => builder,
+        onConflictDoNothing: () => builder,
+        returning: async () => returning[returningIdx++] ?? [],
+        update: () => builder,
+        set: (v: unknown) => {
+          pending = v
+          return builder
+        },
+        where: async (condition: SQL) => {
+          if (pending && typeof pending === 'object' && 'customerName' in pending) {
+            names.push(pending)
+            targets.push(new PgDialect().sqlToQuery(condition).params)
+          }
+          pending = undefined
+        },
+      })
+      return cb(builder)
+    })
+  }
+
+  beforeAll(async () => {
+    vi.resetModules()
+    freshHandler = (await import('./handler')).handler
+  })
+
+  beforeEach(() => {
+    names.length = 0
+    targets.length = 0
+    mockEnv.MASTER_KEY_SSM_PATH = '/fumireply/test/master-key'
+    mockSsm.mockImplementation(async (path: string) =>
+      path === mockEnv.MASTER_KEY_SSM_PATH ? MASTER_KEY.toString('base64') : APP_SECRET,
+    )
+    mockDbAdminWhere.mockResolvedValue([
+      { tenantId: TENANT_ID, id: PAGE_UUID, pageAccessTokenEncrypted: encryptToken('page-token') },
+    ])
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  const respond = (body: object) => fetchMock.mockResolvedValue(new Response(JSON.stringify(body)))
+  const send = (payload: object = echoTextPayload) => freshHandler(makePostEvent(payload))
+
+  it('外部送信の echo で名前のない会話は、相手の名前を取得して保存する', async () => {
+    setupNameTx({})
+    respond({ name: 'Taro Yamada' })
+
+    await send()
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0][0])).toContain(
+      `/${CUSTOMER_PSID}?fields=name,first_name,last_name&access_token=page-token`,
+    )
+    expect(names).toEqual([{ customerName: 'Taro Yamada' }])
+    expect(targets).toEqual([[CONV_UUID]])
+  })
+
+  it('外部送信の echo の再配信でも、名前がなければ取り直す', async () => {
+    setupNameTx({ inserted: false })
+    respond({ name: 'Taro Yamada' })
+
+    await send()
+
+    expect(names).toEqual([{ customerName: 'Taro Yamada' }])
+  })
+
+  it('受信でも同じように取得して保存する', async () => {
+    setupNameTx({})
+    respond({ name: 'Taro Yamada' })
+
+    await send(makeInboundAttachmentPayload('m_name_inbound', [
+      { type: 'image', payload: { sticker_id: 369239263222822 } },
+    ]))
+
+    expect(names).toEqual([{ customerName: 'Taro Yamada' }])
+    expect(targets).toEqual([[CONV_UUID]])
+  })
+
+  it.each([
+    ['name がなければ first_name と last_name から組み立てる', { first_name: 'Peter', last_name: 'Chang' }, 'Peter Chang'],
+    ['name が空白だけなら first_name を使う', { name: '  ', first_name: ' Peter ' }, 'Peter'],
+    ['name が文字列でなければ使わない', { name: 1, last_name: 'Chang' }, 'Chang'],
+    ['長い名前は 255 文字に切る', { name: '𠮷'.repeat(300) }, '𠮷'.repeat(255)],
+  ])('%s', async (_label, body, expected) => {
+    setupNameTx({})
+    respond(body)
+
+    await send()
+
+    expect(names).toEqual([{ customerName: expected }])
+  })
+
+  it('どの項目もなければ保存しない', async () => {
+    setupNameTx({})
+    respond({ id: CUSTOMER_PSID, name: ' ' })
+
+    await send()
+
+    expect(names).toEqual([])
+  })
+
+  it('取得に失敗しても echo の取り込みは 200 で終わる', async () => {
+    setupNameTx({})
+    fetchMock.mockRejectedValue(new Error('timeout'))
+
+    const result = await send()
+
+    expect(result).toMatchObject({ statusCode: 200 })
+    expect(names).toEqual([])
+  })
+
+  it.each([
+    ['この画面から送った返信の echo', { inserted: false, sentByAuthUid: 'user-1' }],
+    ['名前がある会話', { customerName: 'Known' }],
+  ])('%sでは取得しない', async (_label, opts) => {
+    setupNameTx(opts)
+
+    await send()
+
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

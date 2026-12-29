@@ -178,12 +178,14 @@ if (is_echo) {
 
 echo は「自分の送信が DB に着いた」だけのイベントで、AI 下書きの再生成や `customerName` 取得のような **顧客発話起因の処理** をトリガすべきではない (spec FR-009)。
 
+> #74 で変更: `customerName` の取得は、名前のない会話への外部送信 echo でも行う (contracts/echo-pipeline.md)。
+
 ### Alternatives considered
 
 | 案 | 理由で却下 |
 |---|---|
 | echo でも `lastMessageAt` を更新 | 一覧並びの仕様変更が本機能スコープに乗ってしまう。 |
-| echo でも `customerName` を取得 | 新規顧客への外部送信 echo は `recipient.id` が新 PSID で、`customerName` 未設定。取りに行く価値はあるが、本機能のスコープ外で次回 inbound 時に取得される。 |
+| echo でも `customerName` を取得 | 新規顧客への外部送信 echo は `recipient.id` が新 PSID で、`customerName` 未設定。取りに行く価値はあるが、本機能のスコープ外で次回 inbound 時に取得される。#74 で採用した。 |
 
 ---
 

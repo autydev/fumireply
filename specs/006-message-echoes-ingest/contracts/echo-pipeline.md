@@ -95,8 +95,12 @@ if (msg.is_echo) {
         target: messages.metaMessageId,
         set: { sendStatus: 'sent' },
       })
-      .returning({ id: messages.id, inserted: sql<boolean>`(xmax = 0)` })
-    return inserted[0]
+      .returning({
+        id: messages.id,
+        inserted: sql<boolean>`(xmax = 0)`,
+        sentByAuthUid: messages.sentByAuthUid,
+      })
+    return { ...inserted[0], needsNameFetch: !conv.customerName && inserted[0].sentByAuthUid === null }
   })
 
   if (outcome.inserted) {
@@ -109,18 +113,20 @@ if (msg.is_echo) {
       conversationId: outcome.id, mid: msg.mid, pageId: pageUuid,
     })
   }
+  // #74: 名前のない会話への外部送信 (再配信を含む) では、相手の名前を取得する
+  if (outcome.needsNameFetch) await storeCustomerName(...)
   return null
 }
 ```
 
-### 副作用契約 (echo は以下を行わない)
+### 副作用契約 (echo は以下を行わない。customerName の取得だけ #74 で例外を追加)
 
 | 項目 | 振る舞い |
 |---|---|
 | `conversations.lastInboundAt` 更新 | しない |
 | `conversations.lastMessageAt` 更新 | しない (本リリースのスコープ外) |
 | `conversations.unreadCount` 加算 | しない |
-| `conversations.customerName` 取得 (Graph API) | しない |
+| `conversations.customerName` 取得 (Graph API) | 外部送信 (`sent_by_auth_uid` がない行) の echo で、会話に名前がないときだけ取得する。失敗は無視し、次の受信か外部送信で取り直す (#74 で変更。当初は「しない」) |
 | `ai_drafts` への書き込み / SQS 送信 | しない |
 | Summary trigger (`maybeEnqueueSummaryJob`) | しない |
 | stale-pending guard 評価 | しない |
