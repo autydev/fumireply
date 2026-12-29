@@ -379,6 +379,8 @@ describe('返信の送信の取り消し猶予', () => {
     await flush(6_000)
 
     expect(sent()).toEqual(['hello'])
+    // サーバーには、届いた後ではなく、押した時点の最新受信を伝える
+    expect(vi.mocked(sendReplyFn).mock.calls[0][0].data.repliedToInboundId).toBe('msg-1')
     expect(textbox()).toHaveValue('')
     expect(screen.getByText(/新しいメッセージが届きました/)).toBeInTheDocument()
     expect(screen.queryByText(/新しい下書きが届いています/)).not.toBeInTheDocument()

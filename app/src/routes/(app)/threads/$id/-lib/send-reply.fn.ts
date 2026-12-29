@@ -34,6 +34,8 @@ const inputSchema = z
     attachment: z.object({ s3Key: z.string() }).optional(),
     // #116: 入力欄に入っていた下書きの版 (計測用)
     draftMetricId: z.string().uuid().optional(),
+    // #86: 送信を押した時点の最新受信。省略 (古い画面) なら従来通り下書きを破棄する
+    repliedToInboundId: z.string().uuid().nullable().optional(),
   })
   .refine((d) => d.body.length > 0 || d.attachment !== undefined, {
     message: 'body or attachment required',
@@ -58,6 +60,7 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
         body: data.body,
         attachment: data.attachment,
         draftMetricId: data.draftMetricId,
+        repliedToInboundId: data.repliedToInboundId,
       })
     }
 
@@ -160,7 +163,7 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
         }
         await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
         // Consume the draft: sending a reply answers the pending batch.
-        await consumeDraft(tx, data.conversationId)
+        await consumeDraft(tx, data.conversationId, data.repliedToInboundId)
         return {
           ok: true as const,
           message: { id: finalMessageId, body: prep.insertedBody, timestamp: prep.insertedTimestamp.toISOString(), send_status: 'sent' as const },
@@ -202,6 +205,7 @@ async function handleAttachmentSend(
     body: string
     attachment: { s3Key: string }
     draftMetricId?: string
+    repliedToInboundId?: string | null
   },
 ): Promise<SendReplyResult> {
   // TX_prep: window 検証 + page token 取得 (INSERT はパーツ毎)
@@ -268,7 +272,7 @@ async function handleAttachmentSend(
   if (anyOk) {
     await withTenant(tenantId, async (tx) => {
       await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
-      await consumeDraft(tx, data.conversationId)
+      await consumeDraft(tx, data.conversationId, data.repliedToInboundId)
     })
     // #116: 本文を送れたら sent。画像のみの送信は下書きを使っていないので discarded。
     if (data.draftMetricId && textMessageId) {

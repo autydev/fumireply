@@ -1,7 +1,8 @@
-import { and, desc, eq, inArray } from 'drizzle-orm'
-import { aiDrafts, connectedPages, conversations, messages } from '~/server/db/schema'
+import { and, desc, eq } from 'drizzle-orm'
+import { connectedPages, conversations, messages } from '~/server/db/schema'
 import type { TenantTx } from '~/server/db/with-tenant'
 import { env } from '~/server/env'
+import { consumeDraft } from '~/server/services/consume-draft'
 import { decryptToken, getMasterKey } from '~/server/services/crypto'
 import { sendMessengerReply } from '~/server/services/messenger'
 import { getAttachmentUrl } from '~/server/services/media-url'
@@ -228,7 +229,12 @@ export async function handleSendReply(
   tx: TenantTx,
   tenantId: string,
   sentByAuthUid: string,
-  data: { conversationId: string; body: string; attachment?: { s3Key: string } },
+  data: {
+    conversationId: string
+    body: string
+    attachment?: { s3Key: string }
+    repliedToInboundId?: string | null
+  },
 ): Promise<SendReplyResult> {
   const convRows = await tx
     .select({
@@ -309,10 +315,7 @@ export async function handleSendReply(
     const anyOk = partResults.some((p) => p.ok)
     if (anyOk) {
       await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
-      await tx
-        .update(aiDrafts)
-        .set({ status: 'dismissed', updatedAt: new Date() })
-        .where(and(eq(aiDrafts.conversationId, data.conversationId), inArray(aiDrafts.status, ['pending', 'ready'])))
+      await consumeDraft(tx, data.conversationId, data.repliedToInboundId)
     }
 
     const allOk = partResults.every((p) => p.ok)
@@ -386,15 +389,7 @@ export async function handleSendReply(
     // Consume the active draft: sending a reply answers the pending batch. Also
     // clears a lingering 'failed' draft so its retry error stops surfacing once
     // the operator has replied manually.
-    await tx
-      .update(aiDrafts)
-      .set({ status: 'dismissed', updatedAt: new Date() })
-      .where(
-        and(
-          eq(aiDrafts.conversationId, data.conversationId),
-          inArray(aiDrafts.status, ['pending', 'ready', 'failed']),
-        ),
-      )
+    await consumeDraft(tx, data.conversationId, data.repliedToInboundId)
 
     return {
       ok: true,

@@ -127,6 +127,41 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
     const [row] = await sql`select status from ai_drafts`
     expect(row.status).toBe('dismissed')
   })
+  it('送信を押した後に新しい受信があれば、下書きを残す (#86)', async () => {
+    await sql`delete from draft_metrics`
+    await sql`delete from ai_drafts`
+    await sql`delete from messages`
+    const message = async (direction: string, time: string) =>
+      (
+        await sql`insert into messages (tenant_id, conversation_id, direction, body, message_type, timestamp)
+          values (${TENANT}, ${CONV}, ${direction}, 'hi', 'text', ${time}) returning id`
+      )[0].id as string
+    const pressed = await message('inbound', '2026-01-01T00:00:00Z')
+    const run = (snapshot?: string | null) =>
+      withTenant(TENANT, (tx) => consume.consumeDraft(tx, CONV, snapshot))
+    const statuses = async () =>
+      (await sql`select status from ai_drafts order by status`).map((r) => r.status)
+
+    // 自分の返信は新しい受信ではない
+    await message('outbound', '2026-01-01T00:00:05Z')
+    await draft('ready')
+    await draft('failed')
+    await run(pressed)
+    expect(await statuses()).toEqual(['dismissed', 'dismissed'])
+
+    await sql`delete from ai_drafts`
+    const newer = await message('inbound', '2026-01-01T00:00:03Z')
+    const open = await metric(await draft('pending'), null)
+    await run(pressed)
+    await service.clearDeadHashes(TENANT, CONV)
+    expect(await statuses()).toEqual(['pending'])
+    expect(await hashed()).toEqual([open]) // 残した下書きの計測には触れない
+    await run(null)
+    expect(await statuses()).toEqual(['pending'])
+
+    await run(newer)
+    expect(await statuses()).toEqual(['dismissed'])
+  })
   it('見ている版が最新のときだけ下書きを破棄する (#135)', async () => {
     await sql`delete from draft_metrics`
     await sql`delete from ai_drafts`

@@ -137,7 +137,8 @@ export async function handleGetConversation(
     })
     .from(messages)
     .where(eq(messages.conversationId, conversationId))
-    .orderBy(asc(messages.timestamp))
+    // 同時刻の並びも決めておく。最後の受信を consumeDraft と同じものにするため (#86)
+    .orderBy(asc(messages.timestamp), asc(messages.id))
 
   // Conversation-scoped active draft. 'pending'/'ready' are the active states
   // (unique per conversation); 'failed' is also surfaced so the UI can show a
