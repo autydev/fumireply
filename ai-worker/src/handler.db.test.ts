@@ -286,6 +286,10 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
       create.mockRejectedValueOnce(Object.assign(new Error('bad'), { status: 400 }))
       await job({ triggerType: 'regenerate' }, Date.now())
       expect(await draft()).toEqual({ status: 'ready', body: 'Edited.' })
+
+      // 再生成が失敗して戻った本文は、その前に投入された自動生成の再配信でも消えない
+      await job({}, Date.now() - 60_000)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Edited.' })
     })
 
     it('再生成の生成中は、古いジョブの最後の失敗でも行を failed にしない', async () => {
@@ -330,10 +334,16 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
       expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
     })
 
-    it('再生成が失敗して前の本文が残る行には書く', async () => {
-      await sql`update ai_drafts set status = 'ready', body = 'Previous.', error = 'server_error', latency_ms = 10, updated_at = now()`
+    it('失敗が残る行でも、その生成より後に投入されたジョブは書く', async () => {
+      await sql`update ai_drafts set status = 'ready', body = 'Previous.', error = 'server_error', latency_ms = 10, updated_at = ${new Date(Date.now() - 61_000)}`
       await job({}, Date.now() - 60_000)
       expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
+    })
+
+    it('開始時刻の記録がない失敗の行も、古いジョブは上書きしない', async () => {
+      await sql`update ai_drafts set status = 'ready', body = 'Previous.', error = 'internal_error', latency_ms = null, updated_at = now()`
+      await job({}, Date.now() - 60_000)
+      expect(await draft()).toEqual({ status: 'ready', body: 'Previous.' })
     })
   })
 
@@ -416,6 +426,13 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
       await replyAt(10)
       await sql`update ai_drafts set status = 'ready', body = 'Stale.', updated_at = ${at(30)}`
       await run(Date.now() - 60_000)
+      expect((await draft()).status).toBe('dismissed')
+    })
+
+    it('返信より前に始めた生成の本文は、返信のあとに書き終えていても破棄する', async () => {
+      await replyAt(40)
+      await sql`update ai_drafts set status = 'ready', body = 'Stale.', latency_ms = 60000, updated_at = ${at(10)}`
+      await run(Date.now() - 90_000)
       expect((await draft()).status).toBe('dismissed')
     })
 

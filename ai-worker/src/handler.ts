@@ -1,6 +1,6 @@
 import type { SQSEvent, SQSHandler, SQSRecord } from 'aws-lambda'
 import Anthropic from '@anthropic-ai/sdk'
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { dbAdmin } from './db/client'
 import { withTenant } from './db/with-tenant'
@@ -76,21 +76,20 @@ function notTouchedSince(enqueuedAt: Date) {
   return lte(aiDrafts.updatedAt, new Date(enqueuedAt.getTime() + CLOCK_SKEW_MARGIN_MS))
 }
 
+// #85: ready の行の本文は、その時刻までに始めた生成のものか。開始時刻 (会話を読む前) は
+// updated_at - latency_ms で分かる。記録がなければ最後の更新時刻で見る。
+function generationStartedBy(time: Date) {
+  return sql`${aiDrafts.updatedAt} - coalesce(${aiDrafts.latencyMs}, 0) * interval '1 millisecond' <= ${time.toISOString()}::timestamptz`
+}
+
 // #85: 遅れた自動生成ジョブが、再試行や指示つきの再生成の結果を消さないようにする条件。
 function writableByAutoJob(enqueuedAt: Date) {
   return or(
     // 生成を待っている行。再生成中の行に書くと、再生成が失敗したときに前の本文が残らない。
     and(eq(aiDrafts.status, 'pending'), notTouchedSince(enqueuedAt)),
-    // 本文がある行。投入より後に生成を始めて成功した本文は残す。開始時刻 (会話を読む前) は
-    // updated_at - latency_ms で分かる。失敗が残っている行には書く。
-    and(
-      eq(aiDrafts.status, 'ready'),
-      or(
-        isNotNull(aiDrafts.error),
-        isNull(aiDrafts.latencyMs),
-        sql`${aiDrafts.updatedAt} - ${aiDrafts.latencyMs} * interval '1 millisecond' <= ${enqueuedAt.toISOString()}::timestamptz`,
-      ),
-    ),
+    // 本文がある行。投入より後に始めた生成の結果は、成功の本文も、再生成が失敗して戻った
+    // 前の本文も残す。
+    and(eq(aiDrafts.status, 'ready'), generationStartedBy(enqueuedAt)),
   )
 }
 
@@ -161,7 +160,13 @@ async function dismissActiveDraft(
             ? or(
                 eq(aiDrafts.status, 'failed'),
                 notTouchedSince(enqueuedAt),
-                lastOutboundAt ? lte(aiDrafts.updatedAt, lastOutboundAt) : undefined,
+                lastOutboundAt
+                  ? or(
+                      and(eq(aiDrafts.status, 'pending'), lte(aiDrafts.updatedAt, lastOutboundAt)),
+                      // 返信より前に始めた生成は、返信のあとに書き終えていても古い
+                      and(eq(aiDrafts.status, 'ready'), generationStartedBy(lastOutboundAt)),
+                    )
+                  : undefined,
               )
             : undefined,
         ),
