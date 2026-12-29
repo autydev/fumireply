@@ -34,6 +34,24 @@ export function conversationMediaPrefix({ id, tenantId }: ConversationRef): stri
 }
 
 /**
+ * S3 を 1 回呼ぶ。呼び出しのタイムアウトは全体の残り時間を超えないようにし、
+ * 期限を過ぎていたら呼ばない。
+ */
+async function withinDeadline<T>(deadline: number, send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) throw new MediaDeletionError('media_delete_timeout')
+  const timeoutMs = Math.min(S3_TIMEOUT_MS, remaining)
+  const signal = AbortSignal.timeout(timeoutMs)
+  try {
+    return await send(signal)
+  } catch (err) {
+    // 期限で中断した場合は、ログで期限超過と分かる名前にする。
+    if (signal.aborted && timeoutMs < S3_TIMEOUT_MS) throw new MediaDeletionError('media_delete_timeout')
+    throw err
+  }
+}
+
+/**
  * 会話の配下を一覧し、1 ページ分のキーずつ返す。DB に記録のないアップロードも
  * 含まれる。`deadline` (epoch ms) を過ぎたら例外にする。
  */
@@ -45,14 +63,13 @@ async function* mediaPages(
   for (const conversation of conversations) {
     let token: string | undefined
     do {
-      if (Date.now() >= deadline) throw new MediaDeletionError('media_delete_timeout')
-      const page = await getClient().send(
-        new ListObjectsV2Command({
-          Bucket: bucket,
-          Prefix: conversationMediaPrefix(conversation),
-          ContinuationToken: token,
-        }),
-        { abortSignal: AbortSignal.timeout(S3_TIMEOUT_MS) },
+      const command = new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: conversationMediaPrefix(conversation),
+        ContinuationToken: token,
+      })
+      const page = await withinDeadline(deadline, (abortSignal) =>
+        getClient().send(command, { abortSignal }),
       )
       // 一覧の 1 ページは最大 1000 件で、DeleteObjects の上限と同じ。
       const objects = (page.Contents ?? []).flatMap((o) => (o.Key ? [{ Key: o.Key }] : []))
@@ -85,9 +102,9 @@ export async function deleteConversationMedia(
   const bucket = requireBucket()
   let deleted = 0
   for await (const objects of mediaPages(bucket, conversations, deadline)) {
-    const result = await getClient().send(
-      new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects, Quiet: true } }),
-      { abortSignal: AbortSignal.timeout(S3_TIMEOUT_MS) },
+    const command = new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects, Quiet: true } })
+    const result = await withinDeadline(deadline, (abortSignal) =>
+      getClient().send(command, { abortSignal }),
     )
     // DeleteObjects は一部が失敗しても成功で返るので、Errors を見る。
     if (result.Errors?.length) throw new MediaDeletionError('media_delete_failed')

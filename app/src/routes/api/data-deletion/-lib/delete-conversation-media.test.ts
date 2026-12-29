@@ -73,3 +73,50 @@ describe('deleteConversationMedia', () => {
     await expect(deleteConversationMedia(CONVS)).rejects.toThrow('media_delete_failed')
   })
 })
+
+// 全体の期限 (Lambda の 30 秒より前) を、呼び出しの途中でも超えない
+describe('deleteConversationMedia の期限', () => {
+  const ONE = [CONVS[0]]
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(1_000)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('一覧の間に期限を過ぎたら、削除を呼ばない', async () => {
+    s3.on(ListObjectsV2Command).callsFake(() => {
+      vi.setSystemTime(30_000)
+      return { Contents: [{ Key: 'k' }] }
+    })
+
+    await expect(deleteConversationMedia(ONE, { deadline: 21_000 })).rejects.toThrow('media_delete_timeout')
+
+    expect(s3.commandCalls(DeleteObjectsCommand)).toHaveLength(0)
+  })
+
+  it('呼び出しのタイムアウトは、残り時間と 5 秒の短い方にする', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    s3.on(ListObjectsV2Command).callsFake(() => {
+      vi.setSystemTime(1_700)
+      return { Contents: [{ Key: 'k' }] }
+    })
+
+    await deleteConversationMedia(ONE, { deadline: 2_200 })
+    await deleteConversationMedia(ONE)
+
+    expect(timeout.mock.calls).toEqual([[1_200], [500], [5_000], [5_000]])
+  })
+
+  it('期限で中断した呼び出しは、期限超過として記録できる名前にする', async () => {
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort())
+    s3.on(ListObjectsV2Command).rejects(new Error('Request aborted'))
+
+    await expect(deleteConversationMedia(ONE, { deadline: 2_000 })).rejects.toThrow('media_delete_timeout')
+    await expect(deleteConversationMedia(ONE)).rejects.toThrow('Request aborted')
+  })
+})
