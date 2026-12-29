@@ -21,6 +21,39 @@ Predecessors:
 Read the current plan for technology stack, project structure, and workflow conventions before starting implementation work.
 <!-- SPECKIT END -->
 
+## 運用ルール (#149、2026-12-29 本人決定)
+
+### 人の判断を挟むこと
+- エージェントの動き方と Bedrock 周りは、勝手に進めない。生成層の切替、プロンプト変更、自動送信の解禁、モデル選択は、**実装の前に本人へ確認する**
+
+### 人間必須パス
+次に触れる PR は本人の指示を待つ。パスは目安で、一覧にないファイルでも内容が当てはまれば同じ扱い。
+- 認証: `app/src/routes/(auth)/`、`app/src/server/middleware/auth-middleware.ts`、`app/src/server/services/auth*.ts` と `crypto.ts`
+- webhook 署名: `webhook/src/signature.ts`、`app/src/routes/api/data-deletion/`（署名の検証）
+- migration: `app/src/server/db/migrations/`
+- terraform: `terraform/`
+- workflow: `.github/workflows/`
+- プロンプト: `ai-worker/src/prompt.ts`、`ai-worker/src/handler.ts` と `summary.ts` と `app/src/server/services/anthropic.ts` のプロンプト組み立て
+- Bedrock・生成層・モデル: モデル ID の指定（上の 3 ファイルと `terraform/modules/ai-worker-lambda/`）、Bedrock への切替
+- 依存のメジャー更新
+
+### 軽い PR のマージ
+次の 3 条件をすべて満たす PR は、布丁 (Muse) の判断でマージできる。満たさない PR は本人の指示を待つ。
+1. 人間必須パスに触れていない
+2. レビューの指摘で、高と中が 0 件
+3. CI が成功
+
+`main` へのマージは本番に自動デプロイされる。
+
+### 安全網
+- AI の下書きは全件、人が承認してから送る（現状維持）
+- レビューは二重（Claude のレビューと布丁の独立レビュー）
+- 書き込みは承認カードのある経路を使う（現状維持。Worker で迂回しない）
+- デプロイ後の監視、本番スモークテスト、revert の手順: [docs/operations/deploy-safety.md](docs/operations/deploy-safety.md)。自己修復の担当は PR の作者
+
+### Issue の受入基準
+- Issue には、テスト・画面確認・ログのどれで判定するかが分かる受入基準を書く。Web 画面はテンプレート (`.github/ISSUE_TEMPLATE/`) で必須。API で作る Issue はテンプレートを通らないので、本文に「受入基準」の節を自分で入れる
+
 <!-- INTENT-SKILLS START -->
 # TanStack Intent — Agent Skills (auto-loaded from node_modules)
 

@@ -1,0 +1,2 @@
+# 受入基準を必ず書くため、テンプレートなしの Issue は作れないようにする (#149)
+blank_issues_enabled: false

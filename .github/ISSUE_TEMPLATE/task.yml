@@ -1,0 +1,50 @@
+name: 作業・改善
+description: 機能追加、改善、運用の作業
+body:
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景と目的
+      description: なぜ必要かを書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: work
+    attributes:
+      label: やること
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 受入基準
+      description: 合否が機械的に判定できる形で、1 行に 1 条件を書いてください。どのテスト、画面、ログで確かめるかも書きます。
+      placeholder: |
+        - [ ] （テスト）customer_name が null の会話で、末尾 4 桁のラベルが返る
+        - [ ] （画面確認）受信トレイに「名前未取得（末尾 1234）」と出る
+        - [ ] （ログ）webhook のログに fetch_customer_name_api_error が出ない
+    validations:
+      required: true
+  - type: dropdown
+    id: verification
+    attributes:
+      label: 判定方法
+      description: 受入基準を何で判定しますか（複数選べます）。
+      multiple: true
+      options:
+        - テスト
+        - 画面確認
+        - ログ
+    validations:
+      required: true
+  - type: dropdown
+    id: human_paths
+    attributes:
+      label: 人間必須パスに触れますか
+      description: 認証、webhook 署名、migration、terraform、workflow、プロンプト、Bedrock、依存のメジャー更新（定義は CLAUDE.md）。
+      options:
+        - 触れない
+        - 触れる
+        - まだ分からない
+    validations:
+      required: true
