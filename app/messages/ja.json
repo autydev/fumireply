@@ -66,6 +66,7 @@
   "inbox_search_failed": "検索できませんでした",
   "inbox_you_prefix": "あなた: ",
   "inbox_no_message": "(メッセージなし)",
+  "customer_unnamed": "名前未取得（末尾 {suffix}）",
   "thread_window_24h_approaching": "24h迫る",
   "reply_feedback_good": "このドラフトは良い",
   "reply_feedback_bad": "このドラフトは悪い",

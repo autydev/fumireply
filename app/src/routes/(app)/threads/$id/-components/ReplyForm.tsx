@@ -29,6 +29,7 @@ import type { ConversationDetail } from '../-lib/get-conversation.fn'
 import { SparkleIcon, SendIcon, XIcon, ImageIcon, ThumbUpIcon, ThumbDownIcon, AlertTriIcon } from '~/components/ui/icons'
 import { ALLOWED_IMAGE_TYPES, MAX_ATTACHMENT_BYTES, isAllowedImageType } from '~/lib/media-constants'
 import { m } from '~/paraglide/messages'
+import { customerDisplayName } from '~/lib/customer-name'
 import { buildTranslateUrl } from '~/lib/translate-url'
 
 type Props = {
@@ -758,7 +759,7 @@ export function ReplyForm({
     }
     const reply: OutgoingReply = {
       conversationId,
-      customerName: conversation.customer_name ?? conversation.customer_psid,
+      customerName: customerDisplayName(conversation.customer_name, conversation.customer_psid),
       body,
       draftBody: latestDraft?.body ?? '',
       inboundId: latestInboundMessageId,

@@ -10,6 +10,7 @@ import { InboxList } from '../../inbox/-components/InboxList'
 import { listConversationsFn } from '../../inbox/-lib/list-conversations.fn'
 import { ChevronLeftIcon } from '~/components/ui/icons'
 import { m } from '~/paraglide/messages'
+import { customerDisplayName } from '~/lib/customer-name'
 
 type FilterKey = 'all' | 'unread' | 'overdue'
 
@@ -74,7 +75,7 @@ function ThreadPage() {
       .reverse()
       .find((m: MessageWithDraft) => m.direction === 'inbound')?.id ?? null
 
-  const displayName = conversation.customer_name ?? conversation.customer_psid
+  const displayName = customerDisplayName(conversation.customer_name, conversation.customer_psid)
 
   return (
     <div style={{ display: 'flex', flex: 1, overflow: 'hidden', height: '100%' }}>
@@ -126,7 +127,7 @@ function ThreadPage() {
             <ChevronLeftIcon size={16} />
           </Link>
 
-          <Avatar name={displayName} size={36} seed={id.charCodeAt(0)} />
+          <Avatar name={conversation.customer_name ?? conversation.customer_psid} size={36} seed={id.charCodeAt(0)} />
 
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-ink)' }}>

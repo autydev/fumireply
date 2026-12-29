@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { m } from '~/paraglide/messages'
 import { renderRoute } from '~/test/file-route-utils'
 import type { ConversationSummary } from '~/routes/(app)/inbox/-lib/list-conversations.fn'
 
@@ -33,7 +34,7 @@ describe('InboxList', () => {
       makeConv({
         id: 'c2',
         customer_name: null,
-        customer_psid: 'psid-2',
+        customer_psid: '9876543210001234',
         last_message_at: '2026-04-30T08:00:00.000Z',
       }),
     ]
@@ -47,7 +48,9 @@ describe('InboxList', () => {
       // Verify render order matches given order (server-ordered latest first)
       expect(items[0]).toHaveTextContent('Charlie')
       expect(items[1]).toHaveTextContent('Alice')
-      expect(items[2]).toHaveTextContent('psid-2') // PSID fallback when customer_name is null
+      // 名前がないときは PSID の全桁を出さず、末尾 4 桁で区別する (#74)
+      expect(items[2]).toHaveTextContent(m.customer_unnamed({ suffix: '1234' }))
+      expect(items[2]).not.toHaveTextContent('9876543210001234')
     })
   })
 
@@ -94,17 +97,17 @@ describe('InboxList', () => {
     })
   })
 
-  it('falls back to customer_psid when customer_name is null', async () => {
+  it('labels an unnamed customer with the last 4 digits of the PSID', async () => {
     const { InboxList } = await import('~/routes/(app)/inbox/-components/InboxList')
 
     renderRoute({
       path: '/inbox',
-      component: () => <InboxList conversations={[makeConv({ customer_name: null, customer_psid: 'psid-fallback-xyz' })]} />,
+      component: () => <InboxList conversations={[makeConv({ customer_name: null, customer_psid: '9876543210005678' })]} />,
       initialEntries: ['/inbox'],
     })
 
     await waitFor(() => {
-      expect(screen.getByText('psid-fallback-xyz')).toBeInTheDocument()
+      expect(screen.getByText(m.customer_unnamed({ suffix: '5678' }))).toBeInTheDocument()
     })
   })
 

@@ -5,6 +5,7 @@ import { slaState, formatTime } from '../-lib/sla-helpers'
 import { Avatar } from '~/components/ui/avatar'
 import { SearchIcon, ClockIcon, InboxIcon } from '~/components/ui/icons'
 import { m } from '~/paraglide/messages'
+import { customerDisplayName } from '~/lib/customer-name'
 import { isHidden, useConversationSearch } from './useConversationSearch'
 
 type FilterKey = 'all' | 'unread' | 'overdue'
@@ -290,7 +291,7 @@ export function InboxList({ conversations, selectedId, filter = 'all', onFilterC
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {conv.customer_name ?? conv.customer_psid}
+                      {customerDisplayName(conv.customer_name, conv.customer_psid)}
                     </span>
                     <span
                       suppressHydrationWarning
