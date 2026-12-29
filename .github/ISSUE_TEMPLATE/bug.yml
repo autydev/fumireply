@@ -1,0 +1,49 @@
+name: 不具合
+description: 期待と違う動きの報告
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 起きていること
+      description: 再現手順と、分かる範囲のログ。顧客の名前、本文、トークンなどは書かないでください（このリポジトリは公開です）。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期待する動き
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 受入基準
+      description: 直ったことを機械的に判定できる形で、1 行に 1 条件を書いてください。どのテスト、画面、ログで確かめるかも書きます。
+      placeholder: |
+        - [ ] （テスト）直す前に失敗し、直した後に成功するテストがある
+        - [ ] （画面確認 / ログ）本番で同じ操作をして、現象が出ない
+    validations:
+      required: true
+  - type: dropdown
+    id: verification
+    attributes:
+      label: 判定方法
+      description: 受入基準を何で判定しますか（複数選べます）。
+      multiple: true
+      options:
+        - テスト
+        - 画面確認
+        - ログ
+    validations:
+      required: true
+  - type: dropdown
+    id: human_paths
+    attributes:
+      label: 人間必須パスに触れますか
+      description: 認証、webhook 署名、migration、terraform、workflow、プロンプト、Bedrock、依存のメジャー更新（定義は CLAUDE.md）。
+      options:
+        - 触れない
+        - 触れる
+        - まだ分からない
+    validations:
+      required: true
