@@ -58,13 +58,16 @@ async function fetchCustomerName(psid: string, pageAccessToken: string): Promise
       console.error('fetch_customer_name_api_error', { psid, status: res.status, body: errBody })
       return null
     }
-    const data = (await res.json()) as { name?: string; first_name?: string; last_name?: string }
-    const name = data.name || [data.first_name, data.last_name].filter(Boolean).join(' ')
+    const data = (await res.json()) as { name?: unknown; first_name?: unknown; last_name?: unknown }
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+    const name =
+      text(data.name) || [text(data.first_name), text(data.last_name)].filter(Boolean).join(' ')
     if (!name) {
       console.warn('fetch_customer_name_no_name_field', { psid, data })
       return null
     }
-    return name
+    // customer_name は varchar(255)
+    return Array.from(name).slice(0, 255).join('')
   } catch (err) {
     console.error('fetch_customer_name_network_error', { psid, err })
     return null
@@ -455,12 +458,14 @@ async function processMessagingEvent(
         })
         .returning({
           inserted: sql<boolean>`(xmax = 0)`,
+          sentByAuthUid: messages.sentByAuthUid,
         })
       // conv.id を会話 ID として返す。messages.id (= inserted[0].id) ではない点に注意。
       return {
         conversationId: conv.id,
         inserted: inserted[0]?.inserted ?? false,
-        needsNameFetch: !conv.customerName,
+        // 送信者の記録がない行は外部送信。再配信でも名前を取り直せるように、新規かは見ない
+        needsNameFetch: !conv.customerName && inserted[0]?.sentByAuthUid === null,
       }
     })
 
@@ -483,8 +488,8 @@ async function processMessagingEvent(
       })
     }
     // #74: ページから先に送った会話は inbound がまだなく、名前を取得する機会がない。
-    // 自分の送信の echo は送信のたびに来るので、外部送信を取り込んだときだけ呼ぶ。
-    if (outcome?.inserted && outcome.needsNameFetch) {
+    // 自分の送信の echo は送信のたびに来るので、外部送信のときだけ呼ぶ。
+    if (outcome?.needsNameFetch) {
       await storeCustomerName({
         tenantId,
         conversationId: outcome.conversationId,

@@ -1380,6 +1380,7 @@ describe('customer name fetch (#74)', () => {
   const fetchMock = vi.fn()
   let freshHandler: typeof handler
   const names: unknown[] = []
+  const targets: unknown[][] = []
 
   function encryptToken(token: string): Buffer {
     const iv = randomBytes(12)
@@ -1388,25 +1389,38 @@ describe('customer name fetch (#74)', () => {
     return Buffer.concat([iv, cipher.getAuthTag(), body])
   }
 
-  function setupNameTx(opts: { inserted: boolean; customerName: string | null }) {
+  function setupNameTx(opts: {
+    inserted?: boolean
+    sentByAuthUid?: string | null
+    customerName?: string | null
+  }) {
+    const { inserted = true, sentByAuthUid = null, customerName = null } = opts
     mockWithTenant.mockImplementation(async (_t: string, cb: (tx: unknown) => Promise<unknown>) => {
       let returningIdx = 0
       const returning = [
-        [{ id: CONV_UUID, customerName: opts.customerName }],
-        [{ id: NEW_MSG_UUID, inserted: opts.inserted }],
+        [{ id: CONV_UUID, customerName }],
+        [{ id: NEW_MSG_UUID, inserted, sentByAuthUid }],
       ]
+      let pending: unknown
       const builder: Record<string, unknown> = {}
       Object.assign(builder, {
         insert: () => builder,
         values: () => builder,
         onConflictDoUpdate: () => builder,
+        onConflictDoNothing: () => builder,
         returning: async () => returning[returningIdx++] ?? [],
         update: () => builder,
         set: (v: unknown) => {
-          names.push(v)
+          pending = v
           return builder
         },
-        where: async () => undefined,
+        where: async (condition: SQL) => {
+          if (pending && typeof pending === 'object' && 'customerName' in pending) {
+            names.push(pending)
+            targets.push(new PgDialect().sqlToQuery(condition).params)
+          }
+          pending = undefined
+        },
       })
       return cb(builder)
     })
@@ -1419,6 +1433,7 @@ describe('customer name fetch (#74)', () => {
 
   beforeEach(() => {
     names.length = 0
+    targets.length = 0
     mockEnv.MASTER_KEY_SSM_PATH = '/fumireply/test/master-key'
     mockSsm.mockImplementation(async (path: string) =>
       path === mockEnv.MASTER_KEY_SSM_PATH ? MASTER_KEY.toString('base64') : APP_SECRET,
@@ -1433,47 +1448,84 @@ describe('customer name fetch (#74)', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   const respond = (body: object) => fetchMock.mockResolvedValue(new Response(JSON.stringify(body)))
+  const send = (payload: object = echoTextPayload) => freshHandler(makePostEvent(payload))
 
   it('外部送信の echo で名前のない会話は、相手の名前を取得して保存する', async () => {
-    setupNameTx({ inserted: true, customerName: null })
+    setupNameTx({})
     respond({ name: 'Taro Yamada' })
 
-    await freshHandler(makePostEvent(echoTextPayload))
+    await send()
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(String(fetchMock.mock.calls[0][0])).toContain(
-      `/${CUSTOMER_PSID}?fields=name,first_name,last_name&`,
+      `/${CUSTOMER_PSID}?fields=name,first_name,last_name&access_token=page-token`,
     )
+    expect(names).toEqual([{ customerName: 'Taro Yamada' }])
+    expect(targets).toEqual([[CONV_UUID]])
+  })
+
+  it('外部送信の echo の再配信でも、名前がなければ取り直す', async () => {
+    setupNameTx({ inserted: false })
+    respond({ name: 'Taro Yamada' })
+
+    await send()
+
     expect(names).toEqual([{ customerName: 'Taro Yamada' }])
   })
 
-  it('name がなければ first_name と last_name から組み立てる', async () => {
-    setupNameTx({ inserted: true, customerName: null })
-    respond({ first_name: 'Peter', last_name: 'Chang' })
+  it('受信でも同じように取得して保存する', async () => {
+    setupNameTx({})
+    respond({ name: 'Taro Yamada' })
 
-    await freshHandler(makePostEvent(echoTextPayload))
+    await send(makeInboundAttachmentPayload('m_name_inbound', [
+      { type: 'image', payload: { sticker_id: 369239263222822 } },
+    ]))
 
-    expect(names).toEqual([{ customerName: 'Peter Chang' }])
+    expect(names).toEqual([{ customerName: 'Taro Yamada' }])
+    expect(targets).toEqual([[CONV_UUID]])
+  })
+
+  it.each([
+    ['name がなければ first_name と last_name から組み立てる', { first_name: 'Peter', last_name: 'Chang' }, 'Peter Chang'],
+    ['name が空白だけなら first_name を使う', { name: '  ', first_name: ' Peter ' }, 'Peter'],
+    ['name が文字列でなければ使わない', { name: 1, last_name: 'Chang' }, 'Chang'],
+    ['長い名前は 255 文字に切る', { name: '𠮷'.repeat(300) }, '𠮷'.repeat(255)],
+  ])('%s', async (_label, body, expected) => {
+    setupNameTx({})
+    respond(body)
+
+    await send()
+
+    expect(names).toEqual([{ customerName: expected }])
   })
 
   it('どの項目もなければ保存しない', async () => {
-    setupNameTx({ inserted: true, customerName: null })
-    respond({ id: CUSTOMER_PSID })
+    setupNameTx({})
+    respond({ id: CUSTOMER_PSID, name: ' ' })
 
-    await freshHandler(makePostEvent(echoTextPayload))
+    await send()
 
     expect(names).toEqual([])
   })
 
+  it('取得に失敗しても echo の取り込みは 200 で終わる', async () => {
+    setupNameTx({})
+    fetchMock.mockRejectedValue(new Error('timeout'))
+
+    const result = await send()
+
+    expect(result).toMatchObject({ statusCode: 200 })
+    expect(names).toEqual([])
+  })
+
   it.each([
-    ['自分の送信の echo', { inserted: false, customerName: null }],
-    ['名前がある会話', { inserted: true, customerName: 'Known' }],
+    ['この画面から送った返信の echo', { inserted: false, sentByAuthUid: 'user-1' }],
+    ['名前がある会話', { customerName: 'Known' }],
   ])('%sでは取得しない', async (_label, opts) => {
     setupNameTx(opts)
 
-    await freshHandler(makePostEvent(echoTextPayload))
+    await send()
 
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
-

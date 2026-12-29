@@ -94,7 +94,7 @@ description: "Tasks for 006 — 外部送信メッセージを `message_echoes` 
   4. `outcome.inserted === true` のとき `console.info('external_echo_ingested', { conversationId, mid, pageId, messageType, bodyLength: body.length, tsMs: ts })` を出力
   5. `return null` (US2 で UPDATE 経路の `self_echo_confirmed` ログを追加するため、ログ分岐は **else 節を最初から書いておく** が UPDATE テストは US2 で追加)
   
-  既存 inbound 経路には一切手を入れない。echo は副作用 (SQS / Summary / customerName fetch / lastInboundAt / unreadCount) を呼ばない (FR-009)。
+  既存 inbound 経路には一切手を入れない。echo は副作用 (SQS / Summary / customerName fetch / lastInboundAt / unreadCount) を呼ばない (FR-009)。 (#74 で customerName の扱いは変更)
 
 - [x] T011 [US1] Verify T006〜T009 tests pass (red → green). 念のため `npm test -- handler.test.ts` を実行し、既存テスト (inbound 経路、未知 Page、Signature) もすべて green であることを確認。
 
@@ -119,7 +119,7 @@ description: "Tasks for 006 — 外部送信メッセージを `message_echoes` 
 
 - [x] T013 [P] [US2] Add vitest test "同一 mid の echo を 2 連発しても行数は 1 のまま" in `webhook/src/handler.test.ts`: 同 mid の echo を `processMessagingEvent` に 2 回流す → 1 件目は INSERT、2 件目は UPDATE (no-op)、`messages` の総件数が 1 件のまま `sendStatus='sent'` であることを assert。
 
-- [x] T014 [P] [US2] Add vitest test "echo は SQS 送信 / Summary trigger / customerName fetch を起動しない" in `webhook/src/handler.test.ts`: `sqsClient.send`, `maybeEnqueueSummaryJob`, `fetchCustomerName` を spy しておき、echo 流入時に 0 回呼ばれることを assert。同時に `conversations.lastInboundAt` / `lastMessageAt` / `unreadCount` が **不変**であることも DB を再読みして assert。
+- [x] T014 [P] [US2] Add vitest test "echo は SQS 送信 / Summary trigger / customerName fetch を起動しない" in `webhook/src/handler.test.ts`: `sqsClient.send`, `maybeEnqueueSummaryJob`, `fetchCustomerName` を spy しておき、echo 流入時に 0 回呼ばれることを assert。同時に `conversations.lastInboundAt` / `lastMessageAt` / `unreadCount` が **不変**であることも DB を再読みして assert。 (#74 で customerName の扱いは変更)
 
 - [x] T015 [P] [US2] Add vitest test "send-reply の mid 書き戻しが UNIQUE 違反になったとき attribute 補正される" in `app/src/routes/(app)/threads/$id/-lib/send-reply.fn.test.ts`: setup で echo 行を pre-insert (`metaMessageId='m_us2_race', sentByAuthUid=null, sendStatus='sent'`)、`sendMessengerReply` を mock して `{ ok: true, messageId: 'm_us2_race' }` を返す → `sendReplyFn` を呼ぶ → TX1 で tentative 行 R が INSERT され、TX2 で UPDATE が UNIQUE 違反、catch 内で R が DELETE、echo 行の `sentByAuthUid` が `context.user.id` に更新、戻り値 `message.id` が echo 行 ID に一致することを assert。`event=echo_send_attribution_recovered` ログ出力も spy で確認。
 
