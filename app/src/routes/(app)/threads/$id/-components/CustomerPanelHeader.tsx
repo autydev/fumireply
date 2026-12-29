@@ -1,4 +1,5 @@
 import { Avatar } from '~/components/ui/avatar'
+import { customerDisplayName } from '~/lib/customer-name'
 
 interface CustomerPanelHeaderProps {
   conversationId: string
@@ -7,7 +8,7 @@ interface CustomerPanelHeaderProps {
 }
 
 export function CustomerPanelHeader({ conversationId, customerName, customerPsid }: CustomerPanelHeaderProps) {
-  const displayName = customerName ?? customerPsid
+  const displayName = customerDisplayName(customerName, customerPsid)
 
   return (
     <div
@@ -19,7 +20,7 @@ export function CustomerPanelHeader({ conversationId, customerName, customerPsid
         borderBottom: '1px solid var(--color-line)',
       }}
     >
-      <Avatar name={displayName} size={40} seed={conversationId.charCodeAt(0)} />
+      <Avatar name={customerName ?? customerPsid} size={40} seed={conversationId.charCodeAt(0)} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div
           style={{

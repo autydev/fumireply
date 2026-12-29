@@ -66,6 +66,7 @@
   "inbox_search_failed": "Search failed",
   "inbox_you_prefix": "You: ",
   "inbox_no_message": "(No messages)",
+  "customer_unnamed": "Unnamed customer (…{suffix})",
   "thread_window_24h_approaching": "24h approaching",
   "reply_feedback_good": "This draft is good",
   "reply_feedback_bad": "This draft is bad",
