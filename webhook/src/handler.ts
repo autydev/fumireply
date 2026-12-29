@@ -543,9 +543,11 @@ async function processMessagingEvent(
       Date.now() - new Date(existingDraft.updatedAt).getTime() < STALE_PENDING_GUARD_MS
 
     if (isFreshPending) {
+      // #85: updated_at は進めない。ai-worker は、待っているジョブの投入より後に進んだ
+      // pending の行を再生成中とみなす。上の 120 秒は、生成を待ち始めた時刻から数える。
       await tx
         .update(aiDrafts)
-        .set({ messageId: newMsg.id, updatedAt: new Date() })
+        .set({ messageId: newMsg.id })
         .where(
           and(
             eq(aiDrafts.conversationId, conv.id),

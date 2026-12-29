@@ -1,6 +1,6 @@
 import type { SQSEvent, SQSHandler, SQSRecord } from 'aws-lambda'
 import Anthropic from '@anthropic-ai/sdk'
-import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { dbAdmin } from './db/client'
 import { withTenant } from './db/with-tenant'
@@ -68,6 +68,31 @@ interface HistoryItem {
 // 失敗した行の再試行) は failed に戻して、画面に失敗を出せるようにする。
 const keepBodyVisibleStatus = sql`case when coalesce(${aiDrafts.body}, '') = '' then 'failed' else 'ready' end`
 
+// #85: pending の行は、自動生成を待ち始めたときにだけ updated_at が進む (webhook は投入を
+// 省くときは進めない)。投入より後に進んでいれば再生成中とみなす。余裕は時計のずれの分。
+const CLOCK_SKEW_MARGIN_MS = 5_000
+
+function notTouchedSince(enqueuedAt: Date) {
+  return lte(aiDrafts.updatedAt, new Date(enqueuedAt.getTime() + CLOCK_SKEW_MARGIN_MS))
+}
+
+// #85: ready の行の本文は、その時刻までに始めた生成のものか。開始時刻 (会話を読む前) は
+// updated_at - latency_ms で分かる。記録がなければ最後の更新時刻で見る。
+function generationStartedBy(time: Date) {
+  return sql`${aiDrafts.updatedAt} - coalesce(${aiDrafts.latencyMs}, 0) * interval '1 millisecond' <= ${time.toISOString()}::timestamptz`
+}
+
+// #85: 遅れた自動生成ジョブが、再試行や指示つきの再生成の結果を消さないようにする条件。
+function writableByAutoJob(enqueuedAt: Date) {
+  return or(
+    // 生成を待っている行。再生成中の行に書くと、再生成が失敗したときに前の本文が残らない。
+    and(eq(aiDrafts.status, 'pending'), notTouchedSince(enqueuedAt)),
+    // 本文がある行。投入より後に始めた生成の結果は、成功の本文も、再生成が失敗して戻った
+    // 前の本文も残す。
+    and(eq(aiDrafts.status, 'ready'), generationStartedBy(enqueuedAt)),
+  )
+}
+
 type AiDraftUpdate =
   | {
       status: 'ready'
@@ -116,7 +141,13 @@ async function callAnthropicWithRetry(
 
 // Marks the conversation's draft as dismissed — used when there is nothing to
 // answer (the unanswered batch is empty). A leftover 'failed' draft is moot too.
-async function dismissActiveDraft(tenantId: string, conversationId: string): Promise<void> {
+// #85: ジョブの投入後、かつ最後の返信後に変わった下書き (再生成の依頼やその結果) は残す。
+async function dismissActiveDraft(
+  tenantId: string,
+  conversationId: string,
+  enqueuedAt: Date | undefined,
+  lastOutboundAt: Date | null,
+): Promise<void> {
   await withTenant(tenantId, async (tx) => {
     await tx
       .update(aiDrafts)
@@ -125,6 +156,19 @@ async function dismissActiveDraft(tenantId: string, conversationId: string): Pro
         and(
           eq(aiDrafts.conversationId, conversationId),
           inArray(aiDrafts.status, ['pending', 'ready', 'failed']),
+          enqueuedAt
+            ? or(
+                eq(aiDrafts.status, 'failed'),
+                notTouchedSince(enqueuedAt),
+                lastOutboundAt
+                  ? or(
+                      and(eq(aiDrafts.status, 'pending'), lte(aiDrafts.updatedAt, lastOutboundAt)),
+                      // 返信より前に始めた生成は、返信のあとに書き終えていても古い
+                      and(eq(aiDrafts.status, 'ready'), generationStartedBy(lastOutboundAt)),
+                    )
+                  : undefined,
+              )
+            : undefined,
         ),
       )
     await clearDeadHashes(tx, conversationId)
@@ -137,6 +181,8 @@ async function processDraftJob(input: {
   triggerType?: 'regenerate'
   instruction?: string
   draftId?: string
+  // #85: SQS に投入した時刻 (再配信しても変わらない)
+  enqueuedAt?: Date
   // 008: 1-based SQS delivery attempt (ApproximateReceiveCount) — drives the
   // unexpected-error handling below.
   receiveCount: number
@@ -197,6 +243,7 @@ async function processDraftJob(input: {
             eq(aiDrafts.conversationId, conversationId),
             // #85: 自動生成の失敗で、あとから成功した下書きを壊さない
             inArray(aiDrafts.status, isRegenerate ? ['pending', 'ready'] : ['pending']),
+            !isRegenerate && input.enqueuedAt ? writableByAutoJob(input.enqueuedAt) : undefined,
           ),
         )
         .returning({ status: aiDrafts.status })
@@ -229,10 +276,11 @@ async function generateDraft(input: {
   triggerMessageId?: string
   instruction?: string
   draftId?: string
+  enqueuedAt?: Date
   tenantId: string
   isRegenerate: boolean
 }): Promise<void> {
-  const { conversationId, instruction, draftId, tenantId, isRegenerate } = input
+  const { conversationId, instruction, draftId, enqueuedAt, tenantId, isRegenerate } = input
 
   // 005: log the regenerate entry once we've resolved the tenant. instruction
   // body itself is NOT logged — only its length — to avoid leaking operator text.
@@ -263,6 +311,11 @@ async function generateDraft(input: {
   // 005: capture latest inbound id seen at job start. After a successful regen
   // we re-check this to decide whether to self-enqueue an auto-batch follow-up.
   let latestInboundIdAtStart: string | null = null
+  let lastOutboundAt: Date | null = null
+
+  // #85: 会話を読む前の時刻。これより後に届いた受信は、本文に含まれないことがある。
+  // latency_ms はここから測るので、読み取りと SSM の時間も含む
+  const startMs = Date.now()
 
   await withTenant(tenantId, async (tx) => {
     // Coalesce: a job always generates for the CURRENT latest unanswered batch,
@@ -376,6 +429,7 @@ async function generateDraft(input: {
       )
       .orderBy(desc(messages.timestamp))
       .limit(1)
+    lastOutboundAt = lastOut?.ts ?? null
     const lastOutboundTs = lastOut?.ts ?? new Date(0)
 
     const unansweredRows = await tx
@@ -426,7 +480,7 @@ async function generateDraft(input: {
   })
 
   if (outcome === 'no_unanswered') {
-    await dismissActiveDraft(tenantId, conversationId)
+    await dismissActiveDraft(tenantId, conversationId, enqueuedAt, lastOutboundAt)
     console.info({ event: 'draft_no_unanswered', conversationId })
     return
   }
@@ -479,7 +533,6 @@ async function generateDraft(input: {
   const apiKey = await getSsmParameter(ANTHROPIC_API_KEY_SSM)
   const anthropic = new Anthropic({ apiKey, timeout: ANTHROPIC_TIMEOUT_MS, maxRetries: 0 })
 
-  const startMs = Date.now()
   let update: AiDraftUpdate
 
   try {
@@ -524,7 +577,9 @@ async function generateDraft(input: {
     update = isRegenerate ? { status: 'ready', error } : { status: 'failed', error }
   }
 
-  const latencyMs = Date.now() - startMs
+  // updated_at - latency_ms が開始時刻になるように、同じ時点の値を書く
+  const finishedAt = new Date()
+  const latencyMs = finishedAt.getTime() - startMs
 
   // 5. Write result to the conversation's active draft. Target both 'pending' and
   // 'ready' so a regeneration (a later coalesced job) is not lost when an earlier
@@ -541,7 +596,7 @@ async function generateDraft(input: {
       ...update,
       ...(isRegenerate && !('body' in update) ? { status: keepBodyVisibleStatus } : {}),
       latencyMs,
-      updatedAt: new Date(),
+      updatedAt: finishedAt,
     }
     // #85: 自動生成の失敗で書くのは、生成を待っている行だけ。再試行がすでに成功していれば残す
     const writable = !isRegenerate && !('body' in update) ? ['pending'] : ['pending', 'ready']
@@ -549,7 +604,11 @@ async function generateDraft(input: {
       .update(aiDrafts)
       .set(values)
       .where(
-        and(eq(aiDrafts.conversationId, conversationId), inArray(aiDrafts.status, writable)),
+        and(
+          eq(aiDrafts.conversationId, conversationId),
+          inArray(aiDrafts.status, writable),
+          !isRegenerate && enqueuedAt ? writableByAutoJob(enqueuedAt) : undefined,
+        ),
       )
       .returning({ id: aiDrafts.id, status: aiDrafts.status })
 
@@ -697,6 +756,8 @@ async function processRecord(record: SQSRecord): Promise<void> {
   // 008: 1-based delivery attempt. Missing/invalid attribute counts as the
   // first receive (rethrow path) so we never write a premature terminal state.
   const receiveCount = Number.parseInt(record.attributes?.ApproximateReceiveCount ?? '', 10) || 1
+  const sentMs = Number(record.attributes?.SentTimestamp)
+  const enqueuedAt = sentMs > 0 ? new Date(sentMs) : undefined
 
   // Draft job (conversation-scoped)
   const draftResult = DRAFT_BODY_SCHEMA.safeParse(parsed)
@@ -707,6 +768,7 @@ async function processRecord(record: SQSRecord): Promise<void> {
       triggerType: draftResult.data.triggerType,
       instruction: draftResult.data.instruction,
       draftId: draftResult.data.draftId,
+      enqueuedAt,
       receiveCount,
     })
     return
