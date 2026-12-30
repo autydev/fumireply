@@ -121,6 +121,10 @@ export async function handleDataDeletion(request: Request): Promise<Response> {
   try {
     const result = await deleteUserData(psid, hashSalt)
     confirmationCode = result.confirmationCode
+    // コールバックの user_id は PSID と一致しないことがある。気づけるように記録する。
+    if (result.conversationCount === 0) {
+      console.warn(JSON.stringify({ event: 'data_deletion_no_match' }))
+    }
   } catch (err) {
     console.error(
       JSON.stringify({ event: 'data_deletion_failed', error: err instanceof Error ? err.name : 'unknown' }),
