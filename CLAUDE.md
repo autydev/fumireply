@@ -43,14 +43,18 @@ Read the current plan for technology stack, project structure, and workflow conv
 ### 軽い PR のマージ
 次の 3 条件をすべて満たす PR は、布丁 (Muse) の判断でマージできる。満たさない PR は本人の指示を待つ。
 1. 人間必須パスに触れていない
-2. Claude のレビューと布丁の独立レビューの**両方**が今の head で完了していて、どちらも高と中が 0 件
+2. 作成者ではない 2 者のレビューが今の head で完了していて、どちらも高と中が 0 件
+   - Claude 作成の PR は Claude のレビュー役と布丁、布丁作成の PR は Claude のレビュー役と作業側の Claude
+   - 作成者自身の確認と、作成者が起動した AI のレビューは数えない
+   - レビューコメントに対象の commit を書く
+   - 中以上を指摘したレビュアーが、修正後の head で解消を確認している
 3. CI が成功。`webhook/` か `ai-worker/` を変えた場合は、その型チェックとテストの成功結果も PR にある（CI は実行しないため）
 
 `main` へのマージは本番に自動デプロイされる。
 
 ### 安全網
 - AI の下書きは全件、人が承認してから送る（現状維持）
-- レビューは二重（Claude のレビューと布丁の独立レビュー）
+- レビューは二重（作成者ではない 2 者。担当と数え方は「軽い PR のマージ」の条件 2）
 - 書き込みは承認カードのある経路を使う（現状維持。Worker で迂回しない）
 - デプロイ後の監視、本番スモークテスト、revert の手順: [docs/operations/deploy-safety.md](docs/operations/deploy-safety.md)。自己修復の担当は PR の作者
 
