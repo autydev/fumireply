@@ -163,10 +163,10 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
         }
         await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
         // Consume the draft: sending a reply answers the pending batch.
-        await consumeDraft(tx, data.conversationId, data.repliedToInboundId)
+        const adjusted = await consumeDraft(tx, data.conversationId, data.repliedToInboundId, [finalMessageId])
         return {
           ok: true as const,
-          message: { id: finalMessageId, body: prep.insertedBody, timestamp: prep.insertedTimestamp.toISOString(), send_status: 'sent' as const },
+          message: { id: finalMessageId, body: prep.insertedBody, timestamp: (adjusted ?? prep.insertedTimestamp).toISOString(), send_status: 'sent' as const },
         }
       }
 
@@ -256,6 +256,7 @@ async function handleAttachmentSend(
 
   const partResults: PartResult[] = []
   let lastOkRow: { id: string; body: string; timestamp: Date } | undefined
+  const sentMessageIds: string[] = []
   let firstError: SendError | undefined
   let textMessageId: string | undefined
 
@@ -264,16 +265,18 @@ async function handleAttachmentSend(
     partResults.push({ kind: part.kind, ok: r.ok, error: r.ok ? undefined : r.error })
     if (r.ok) {
       lastOkRow = r.row
+      sentMessageIds.push(r.row.id)
       if (part.kind === 'text') textMessageId = r.row.id
     } else if (!firstError) firstError = r.error
   }
 
   const anyOk = partResults.some((p) => p.ok)
   if (anyOk) {
-    await withTenant(tenantId, async (tx) => {
+    const adjusted = await withTenant(tenantId, async (tx) => {
       await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
-      await consumeDraft(tx, data.conversationId, data.repliedToInboundId)
+      return consumeDraft(tx, data.conversationId, data.repliedToInboundId, sentMessageIds)
     })
+    if (adjusted && lastOkRow) lastOkRow = { ...lastOkRow, timestamp: adjusted }
     // #116: 本文を送れたら sent。画像のみの送信は下書きを使っていないので discarded。
     if (data.draftMetricId && textMessageId) {
       await markSent({

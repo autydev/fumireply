@@ -304,18 +304,22 @@ export async function handleSendReply(
 
     const partResults: PartResult[] = []
     let lastOkRow: { id: string; body: string; timestamp: Date } | undefined
+    const sentMessageIds: string[] = []
     let firstError: SendError | undefined
     for (const part of parts) {
       const r = await processSendPart(tx, ctx, deadlineMs, part)
       partResults.push({ kind: part.kind, ok: r.ok, error: r.ok ? undefined : r.error })
-      if (r.ok) lastOkRow = r.row
-      else if (!firstError) firstError = r.error
+      if (r.ok) {
+        lastOkRow = r.row
+        sentMessageIds.push(r.row.id)
+      } else if (!firstError) firstError = r.error
     }
 
     const anyOk = partResults.some((p) => p.ok)
     if (anyOk) {
       await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
-      await consumeDraft(tx, data.conversationId, data.repliedToInboundId)
+      const adjusted = await consumeDraft(tx, data.conversationId, data.repliedToInboundId, sentMessageIds)
+      if (adjusted && lastOkRow) lastOkRow = { ...lastOkRow, timestamp: adjusted }
     }
 
     const allOk = partResults.every((p) => p.ok)
@@ -389,14 +393,14 @@ export async function handleSendReply(
     // Consume the active draft: sending a reply answers the pending batch. Also
     // clears a lingering 'failed' draft so its retry error stops surfacing once
     // the operator has replied manually.
-    await consumeDraft(tx, data.conversationId, data.repliedToInboundId)
+    const adjusted = await consumeDraft(tx, data.conversationId, data.repliedToInboundId, [finalMessageId])
 
     return {
       ok: true,
       message: {
         id: finalMessageId,
         body: inserted.body,
-        timestamp: inserted.timestamp.toISOString(),
+        timestamp: (adjusted ?? inserted.timestamp).toISOString(),
         send_status: 'sent',
       },
     }
