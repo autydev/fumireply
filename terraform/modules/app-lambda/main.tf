@@ -90,13 +90,24 @@ data "aws_iam_policy_document" "app_lambda_policy" {
 
   # 009: 保存済み添付メディアの presigned GET URL 発行に必要な読み取り権限 (Get のみ)
   # 010: 送信側メディアの presigned PUT URL 発行に PutObject を追加。HeadObject は
-  #      既存 s3:GetObject でカバー (ListBucket は付けない)。
+  #      既存 s3:GetObject でカバー。
+  # #78: データ削除リクエストで添付も消すため、下の DeleteObject と ListBucket を追加。
   dynamic "statement" {
     for_each = var.media_bucket_arn != "" ? [1] : []
     content {
       sid       = "S3GetMediaObject"
-      actions   = ["s3:GetObject", "s3:PutObject"]
+      actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
       resources = ["${var.media_bucket_arn}/*"]
+    }
+  }
+
+  # #78: 会話の配下を一覧して削除する (ListBucket はバケット ARN に付ける)
+  dynamic "statement" {
+    for_each = var.media_bucket_arn != "" ? [1] : []
+    content {
+      sid       = "S3ListMedia"
+      actions   = ["s3:ListBucket"]
+      resources = [var.media_bucket_arn]
     }
   }
 }
