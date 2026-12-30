@@ -132,8 +132,9 @@ describe('deleteUserData の添付削除', () => {
   it('削除中に置かれた分を、コミット後にもう一度消す', async () => {
     mockDeleteReturning.mockResolvedValueOnce(rows)
 
-    await deleteUserData(TEST_PSID, HASH_SALT)
+    const result = await deleteUserData(TEST_PSID, HASH_SALT)
 
+    expect(result.conversationCount).toBe(1)
     expect(mockDeleteMedia).toHaveBeenCalledTimes(2)
   })
 
@@ -142,7 +143,7 @@ describe('deleteUserData の添付削除', () => {
     mockDeleteMedia.mockResolvedValueOnce(0).mockRejectedValueOnce(new Error('x'))
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-    await expect(deleteUserData(TEST_PSID, HASH_SALT)).resolves.toHaveProperty('confirmationCode')
+    await expect(deleteUserData(TEST_PSID, HASH_SALT)).resolves.toMatchObject({ conversationCount: 1 })
 
     expect(error.mock.calls[0][0]).toContain(`${TEST_TENANT_ID}/conv-1/`)
     expect(error.mock.calls[0][0]).not.toContain(TEST_PSID)

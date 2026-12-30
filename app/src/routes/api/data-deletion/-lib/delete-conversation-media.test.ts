@@ -2,7 +2,7 @@
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3'
 import { mockClient } from 'aws-sdk-client-mock'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { deleteConversationMedia } from './delete-conversation-media'
+import { countConversationMedia, deleteConversationMedia } from './delete-conversation-media'
 
 const s3 = mockClient(S3Client)
 const CONVS = [
@@ -67,6 +67,13 @@ describe('deleteConversationMedia', () => {
     expect(s3.calls()).toHaveLength(0)
   })
 
+  it('件数の確認では削除しない', async () => {
+    s3.on(ListObjectsV2Command).resolves({ Contents: [{ Key: 'k' }] })
+
+    expect(await countConversationMedia(CONVS)).toBe(2)
+    expect(s3.commandCalls(DeleteObjectsCommand)).toHaveLength(0)
+  })
+
   it('続きがあるのにトークンがなければ、成功にしない', async () => {
     s3.on(ListObjectsV2Command).resolves({ Contents: [{ Key: 'k' }], IsTruncated: true })
 
@@ -117,6 +124,8 @@ describe('deleteConversationMedia の期限', () => {
     s3.on(ListObjectsV2Command).rejects(new Error('Request aborted'))
 
     await expect(deleteConversationMedia(ONE, { deadline: 2_000 })).rejects.toThrow('media_delete_timeout')
+    // 残りがちょうど 5 秒の場合も、期限による中断として扱う
+    await expect(deleteConversationMedia(ONE, { deadline: 6_000 })).rejects.toThrow('media_delete_timeout')
     await expect(deleteConversationMedia(ONE)).rejects.toThrow('Request aborted')
   })
 })

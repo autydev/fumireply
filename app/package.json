@@ -19,6 +19,7 @@
     "test:e2e": "playwright test",
     "lint": "eslint src tests --no-error-on-unmatched-pattern",
     "db:migrate": "drizzle-kit migrate",
+    "ops:delete-user-data": "tsx src/server/ops/delete-user-data-cli.ts",
     "db:seed:review": "tsx src/server/db/seed/review.ts",
     "db:seed:e2e": "tsx --env-file-if-exists=.env --env-file-if-exists=.env.local src/server/db/seed/e2e.ts",
     "paraglide:compile": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --emit-ts-declarations",

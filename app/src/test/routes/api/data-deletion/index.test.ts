@@ -71,10 +71,22 @@ beforeEach(() => {
     .mockResolvedValueOnce({ Parameter: { Value: TEST_APP_SECRET } })
     .mockResolvedValueOnce({ Parameter: { Value: TEST_HASH_SALT } })
 
-  mockDeleteUserData.mockResolvedValue({ confirmationCode: TEST_CODE })
+  mockDeleteUserData.mockResolvedValue({ confirmationCode: TEST_CODE, conversationCount: 1 })
 })
 
 describe('POST /api/data-deletion/ (handleDataDeletion)', () => {
+  it('logs data_deletion_no_match without any ID, and still returns 200', async () => {
+    mockDeleteUserData.mockResolvedValueOnce({ confirmationCode: TEST_CODE, conversationCount: 0 })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const sr = buildSignedRequest(TEST_PSID, TEST_APP_SECRET)
+    const response = await handleDataDeletion(buildPostRequest(sr))
+
+    expect(response.status).toBe(200)
+    expect(warn.mock.calls).toEqual([['{"event":"data_deletion_no_match"}']])
+    warn.mockRestore()
+  })
+
   it('returns 200 with url and confirmation_code for valid signed_request', async () => {
     const sr = buildSignedRequest(TEST_PSID, TEST_APP_SECRET)
     const response = await handleDataDeletion(buildPostRequest(sr))

@@ -13,6 +13,8 @@ const MEDIA_BUDGET_MS = 20_000
 
 export interface DeleteUserDataResult {
   confirmationCode: string
+  /** 削除した会話の数。0 なら何も削除していない。 */
+  conversationCount: number
 }
 
 /**
@@ -21,20 +23,23 @@ export interface DeleteUserDataResult {
  *
  * @param psid  - Plain-text Facebook Page-Scoped ID from Meta's callback
  * @param hashSalt - Salt for SHA-256 PSID hash (from SSM)
+ * @param options.db - 手動削除の CLI が自分の接続を渡すためのもの
+ * @param options.mediaBudgetMs - 添付の削除にかけてよい時間
  */
 export async function deleteUserData(
   psid: string,
   hashSalt: string,
+  { db = dbAdmin, mediaBudgetMs = MEDIA_BUDGET_MS }: { db?: typeof dbAdmin; mediaBudgetMs?: number } = {},
 ): Promise<DeleteUserDataResult> {
   const confirmationCode = randomUUID().replace(/-/g, '')
   const psidHash = createHash('sha256').update(hashSalt + psid).digest('hex')
-  const deadline = Date.now() + MEDIA_BUDGET_MS
+  const deadline = Date.now() + mediaBudgetMs
   let removed: ConversationRef[] = []
 
   // DELETE...RETURNING collapses tenant identification and deletion into a
   // single statement, eliminating the TOCTOU window that a prior SELECT→DELETE
   // pattern would have under READ COMMITTED isolation.
-  await dbAdmin.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     const deleted = await tx
       .delete(conversations)
       .where(eq(conversations.customerPsid, psid))
@@ -70,5 +75,5 @@ export async function deleteUserData(
     }
   }
 
-  return { confirmationCode }
+  return { confirmationCode, conversationCount: removed.length }
 }

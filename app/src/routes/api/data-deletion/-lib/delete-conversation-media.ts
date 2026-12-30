@@ -46,7 +46,7 @@ async function withinDeadline<T>(deadline: number, send: (signal: AbortSignal) =
     return await send(signal)
   } catch (err) {
     // 期限で中断した場合は、ログで期限超過と分かる名前にする。
-    if (signal.aborted && timeoutMs < S3_TIMEOUT_MS) throw new MediaDeletionError('media_delete_timeout')
+    if (signal.aborted && remaining <= S3_TIMEOUT_MS) throw new MediaDeletionError('media_delete_timeout')
     throw err
   }
 }
@@ -88,6 +88,17 @@ function requireBucket(): string {
   // 未設定のまま続けると、添付を残して完了を返してしまう。
   if (!bucket) throw new MediaDeletionError('media_bucket_not_configured')
   return bucket
+}
+
+export async function countConversationMedia(
+  conversations: ReadonlyArray<ConversationRef>,
+): Promise<number> {
+  if (conversations.length === 0) return 0
+  let count = 0
+  for await (const objects of mediaPages(requireBucket(), conversations, Infinity)) {
+    count += objects.length
+  }
+  return count
 }
 
 /**

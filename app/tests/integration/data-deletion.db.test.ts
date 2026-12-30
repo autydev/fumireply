@@ -18,6 +18,7 @@ const CONV = 'bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb'
 const mockDeleteMedia = vi.fn<(c: unknown) => Promise<number>>()
 vi.mock('~/routes/api/data-deletion/-lib/delete-conversation-media', () => ({
   deleteConversationMedia: mockDeleteMedia,
+  countConversationMedia: async () => 0,
   conversationMediaPrefix: (c: { id: string; tenantId: string }) => `${c.tenantId}/${c.id}/`,
 }))
 
@@ -77,6 +78,23 @@ describe.skipIf(!ADMIN_URL)('deleteUserData (実 DB)', () => {
 
     expect(await count('conversations')).toBe(1)
     expect(await count('messages')).toBe(1)
+    expect(await count('deletion_log')).toBe(0)
+  })
+
+  it('CLI の確認のみでは何も変わらず、PSID と本文を出さない', async () => {
+    const { createStore, runDeletion } = await import('~/server/ops/delete-user-data-cli')
+    const { dbAdmin } = await import('~/server/db/client')
+    const lines: string[] = []
+
+    const code = await runDeletion(['--conversation', CONV], createStore(dbAdmin, 'salt'), {
+      print: (l) => lines.push(l),
+      ask: async () => CONV,
+    })
+
+    expect(code).toBe(0)
+    expect(lines).toContain('メッセージ: 1 件')
+    expect(lines.join('\n')).not.toMatch(/psid|hello/)
+    expect(await count('conversations')).toBe(1)
     expect(await count('deletion_log')).toBe(0)
   })
 
