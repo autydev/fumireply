@@ -703,7 +703,7 @@ export function ReplyForm({
       setAppliedLocally(false)
       keepTextRef.current = false
     }
-    // 一部でも届いた送信は、下書きを消す。新しい受信向けの下書きも消えることがあるので知らせる
+    // 一部でも届いた送信は、入力欄を空にする。その間に新しい受信があれば知らせる
     if (result.status !== 'failed') {
       setNewMessageNotice(result.inboundId !== latestInboundMessageId)
     }
@@ -754,6 +754,8 @@ export function ReplyForm({
     const data = {
       conversationId,
       body,
+      // 猶予中・送信中に届いた受信向けの下書きを、サーバーが残せるようにする
+      repliedToInboundId: latestInboundMessageId,
       ...(readyKey !== null ? { attachment: { s3Key: readyKey } } : {}),
       ...(metricIdRef.current ? { draftMetricId: metricIdRef.current } : {}),
     }

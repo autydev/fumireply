@@ -59,6 +59,7 @@ afterAll(() => {
 })
 
 import { handleSendReply } from '~/routes/(app)/threads/$id/-lib/send-reply.server'
+import { aiDrafts, conversations } from '~/server/db/schema'
 import type { TenantTx } from '~/server/db/with-tenant'
 
 // Build a mock tx whose Drizzle query chain resolves in the correct sequence.
@@ -68,6 +69,9 @@ import type { TenantTx } from '~/server/db/with-tenant'
 //   3. tx.insert(messages).values().returning()               → [insertedRow]
 //   4. tx.update(messages).set().where()                       → void  (success path)
 //   5. tx.update(conversations).set().where()                  → void  (success path)
+//   6. tx.select()...limit(1) → [押した時点の受信] (repliedToInboundId 指定時)
+//   7. tx.select()...limit(1) → [押した後のテキスト受信] (同上、null 指定時は 6 がこれ)
+//   8. tx.update(aiDrafts).set().where()                       → void  (新しいテキストがないとき)
 function buildTx(opts: {
   lastInboundAt?: Date | null
   pageExists?: boolean
@@ -76,6 +80,8 @@ function buildTx(opts: {
   midWriteThrowsUnique?: boolean
   /** attribute 補正で claimed 行が返す ID */
   claimedRowId?: string
+  /** #86: consumeDraft の select 結果 (3 回目以降の select を順に返す) */
+  consumeSelects?: unknown[][]
 }): TenantTx {
   const {
     lastInboundAt = LAST_INBOUND_AT,
@@ -83,6 +89,7 @@ function buildTx(opts: {
     insertId = MSG_ID,
     midWriteThrowsUnique = false,
     claimedRowId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+    consumeSelects = [],
   } = opts
 
   const convRow  = { id: CONV_ID, customerPsid: PSID, lastInboundAt }
@@ -103,6 +110,7 @@ function buildTx(opts: {
       if (callIndex === 1) return Promise.resolve([convRow])
       if (callIndex === 2 && pageExists) return Promise.resolve([pageRow])
       if (callIndex === 2 && !pageExists) return Promise.resolve([])
+      if (callIndex >= 3) return Promise.resolve(consumeSelects[callIndex - 3] ?? [])
       return Promise.resolve([])
     })
     return chain
@@ -340,4 +348,57 @@ describe('send-reply integration — text + image parts', () => {
       ])
     }
   })
+})
+
+// #86: 猶予中・送信中に届いた受信向けの下書きを、前の返信の送信成功で消さない
+describe('send-reply integration — 送信成功時の下書きの破棄', () => {
+  const PRESSED = '11111111-aaaa-4aaa-8aaa-111111111111' // 送信を押した時点の最新受信
+  const attachment = { s3Key: `${TENANT_ID}/${CONV_ID}/outbound/11111111-1111-4111-8111-111111111111/0` }
+  const pressedAt = [{ timestamp: new Date('2026-01-01T00:00:00Z') }]
+  const newTextAt = [{ timestamp: new Date('2026-01-01T00:00:03Z') }]
+
+  const paths = [
+    { path: 'テキストのみ', extra: {}, imageFails: false, ok: true },
+    { path: 'テキスト + 画像', extra: { attachment }, imageFails: false, ok: true },
+    { path: '画像だけ失敗 (partial)', extra: { attachment }, imageFails: true, ok: false },
+  ]
+  // consumeSelects は consumeDraft の select 結果。押した後のテキスト受信があるときだけ残す
+  const cases = [
+    { name: '新しいテキストがあれば残す', snapshot: { repliedToInboundId: PRESSED }, selects: [pressedAt, newTextAt], dismissed: false },
+    { name: '新着がなければ破棄する', snapshot: { repliedToInboundId: PRESSED }, selects: [pressedAt, []], dismissed: true },
+    // 画像やスタンプだけの新着は、テキスト受信の検索で見つからないので破棄される
+    { name: '画像だけの新着では破棄する', snapshot: { repliedToInboundId: PRESSED }, selects: [pressedAt, []], dismissed: true },
+    { name: '受信がない状態で押した後にテキストが届いたら残す', snapshot: { repliedToInboundId: null }, selects: [newTextAt], dismissed: false },
+    { name: 'フィールドの省略時は従来通り破棄する', snapshot: {}, selects: [], dismissed: true },
+  ]
+
+  it.each(paths.flatMap((p) => cases.map((c) => ({ ...p, ...c }))))(
+    '$path: $name',
+    async ({ extra, imageFails, ok, snapshot, selects, dismissed }) => {
+      s3Mock.on(HeadObjectCommand).resolves({ ContentType: 'image/png', ContentLength: 500 })
+      server.use(
+        http.post(META_SEND_URL, async ({ request }) => {
+          const b = (await request.json()) as { message?: { attachment?: unknown } }
+          return b.message?.attachment && imageFails
+            ? HttpResponse.json({ error: { code: 100 } }, { status: 400 })
+            : HttpResponse.json({ message_id: 'mid_ok', recipient_id: PSID })
+        }),
+      )
+
+      const mockTx = buildTx({ consumeSelects: selects })
+      const result = await handleSendReply(mockTx, TENANT_ID, USER_ID, {
+        conversationId: CONV_ID,
+        body: 'reply text',
+        ...extra,
+        ...snapshot,
+      })
+
+      expect(result.ok).toBe(ok)
+      const updated = vi.mocked(mockTx.update).mock.calls.map(([table]) => table as unknown)
+      expect(updated.includes(aiDrafts)).toBe(dismissed)
+      // 会話の行のロックを取ってから、比較と破棄をする
+      expect(updated.includes(conversations)).toBe(true)
+      if (dismissed) expect(updated.indexOf(conversations)).toBeLessThan(updated.indexOf(aiDrafts))
+    },
+  )
 })
