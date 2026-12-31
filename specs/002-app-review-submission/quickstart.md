@@ -130,7 +130,7 @@ npm run dev
 
   ```bash
   # 一時的に DB の connected_pages を削除（再 seed 可能）
-  psql "$DATABASE_URL" -c "DELETE FROM connected_pages WHERE tenant_id = (SELECT id FROM tenants WHERE slug = 'malbek');"
+  psql "$DATABASE_URL_SERVICE_ROLE" -c "DELETE FROM connected_pages WHERE tenant_id = (SELECT id FROM tenants WHERE slug = 'malbek');"
   ```
 
   その後再度 `/inbox` に行くと `/onboarding/connect-page` に redirect される。
@@ -185,7 +185,7 @@ AWS_PROFILE=<profile> bash scripts/prep-screencast.sh
 スクリプトは以下を実行する（詳細は research.md R-010）：
 
 1. `aws` / `curl` / `psql` / `jq` の存在確認、`AWS_PROFILE` 必須化
-2. SSM 読み取り `/fumireply/review/supabase/{url,secret-key,reviewer-password,db-url}` + `/fumireply/master-encryption-key`
+2. SSM 読み取り `/fumireply/review/supabase/{url,secret-key,reviewer-password,db-url-service-role}` + `/fumireply/master-encryption-key`
 3. GoTrue Admin API で reviewer を `ban_duration=none`（有効化）
 4. `DELETE FROM connected_pages WHERE tenant_id = (SELECT id FROM tenants WHERE slug='malbek')`
 5. reviewer パスワードを `pbcopy`（標準出力はマスク）
@@ -332,5 +332,5 @@ npx paraglide-js compile --project ./project.inlang
 
 ### prep-screencast.sh が `connected_pages` 削除に失敗
 
-- DB 接続情報（DATABASE_URL）が SSM から正しく取れているか
+- 管理者の DB 接続情報（`db-url-service-role`）が SSM から正しく取れているか
 - `withTenant` 経由で削除する必要があるか確認（直接 DELETE で OK な現状）

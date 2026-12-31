@@ -11,7 +11,7 @@
  *   5. ai_drafts (status='ready') — UI が即時 textarea に反映できる状態
  *
  * 必要な環境変数 (.env.local):
- *   - DATABASE_URL                — postgres 接続。RLS 越し用ではなく postgres superuser
+ *   - DATABASE_URL_SERVICE_ROLE   — 管理者の postgres 接続 (RLS を越えて投入する)
  *   - SUPABASE_URL                — Supabase プロジェクト URL
  *   - SUPABASE_SECRET_KEY         — service_role secret (admin API 用)
  *
@@ -33,8 +33,8 @@ import * as schema from '../schema'
 const { tenants, connectedPages, conversations, messages, aiDrafts } = schema
 
 async function main() {
-  const databaseUrl = process.env.DATABASE_URL
-  if (!databaseUrl) throw new Error('DATABASE_URL is required')
+  const databaseUrl = process.env.DATABASE_URL_SERVICE_ROLE
+  if (!databaseUrl) throw new Error('DATABASE_URL_SERVICE_ROLE is required')
 
   const supabaseUrl = process.env.SUPABASE_URL
   if (!supabaseUrl) throw new Error('SUPABASE_URL is required')

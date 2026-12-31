@@ -35,12 +35,15 @@ cat > .env.local <<EOF
 SUPABASE_URL=https://<project>.supabase.co
 SUPABASE_PUBLISHABLE_KEY=sb_publishable_<...>
 DATABASE_URL=postgres://postgres.<project>:<password>@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres
+DATABASE_URL_SERVICE_ROLE=postgres://postgres.<project>:<password>@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres
 ANTHROPIC_API_KEY=<your-api-key>
 META_APP_SECRET=dummy-for-local
 META_WEBHOOK_VERIFY_TOKEN=dummy-for-local
 EOF
 
-# マイグレーション適用（Supabase に対して）
+# マイグレーション適用（Supabase に対して、管理者の接続で）
+# db:migrate は .env.local を読まないので、環境変数で渡す
+export DATABASE_URL_SERVICE_ROLE='<管理者の接続文字列>'
 npm run db:migrate
 
 # 初期データ投入（connected_pages の seed のみ。ユーザーは Supabase 側）
@@ -139,6 +142,11 @@ aws ssm put-parameter \
   --name "/fumireply/review/supabase/db-url" \
   --type "SecureString" --value "postgres://postgres.<project>:<password>@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres"
 
+# 管理者の接続（テナントをまたぐ処理、migration、seed、管理者として実行する psql）
+aws ssm put-parameter \
+  --name "/fumireply/review/supabase/db-url-service-role" \
+  --type "SecureString" --value "postgres://postgres.<project>:<password>@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres"
+
 # Anthropic（全テナント共通）
 aws ssm put-parameter \
   --name "/fumireply/review/anthropic/api-key" \
@@ -192,7 +200,7 @@ Supabase Auth ユーザー作成の**前に**、tenant と connected_pages を s
 3. `connected_pages` に INSERT（`tenant_id`, `page_id`, `page_name`, `page_access_token_encrypted`, `webhook_verify_token_ssm_key='/fumireply/review/meta/webhook-verify-token'`）
 
 ```bash
-export DATABASE_URL=$(aws ssm get-parameter --name /fumireply/review/supabase/db-url --with-decryption --query 'Parameter.Value' --output text)
+export DATABASE_URL_SERVICE_ROLE=$(aws ssm get-parameter --name /fumireply/review/supabase/db-url-service-role --with-decryption --query 'Parameter.Value' --output text)
 export SSM_PATH_PREFIX=/fumireply/
 
 # 環境変数として Page Access Token を渡す（コマンド履歴に残らないよう注意）
@@ -206,7 +214,7 @@ export TENANT_NAME=Malbek
 npm run db:seed:review --prefix app
 
 # 完了後、tenant_id を確認
-psql "$DATABASE_URL" -c "SELECT id, slug, name FROM tenants;"
+psql "$DATABASE_URL_SERVICE_ROLE" -c "SELECT id, slug, name FROM tenants;"
 ```
 
 `tenant_id` は次のステップでユーザー作成時に `user_metadata.tenant_id` として使う。
@@ -224,7 +232,7 @@ SUPABASE_URL=$(aws ssm get-parameter --name /fumireply/review/supabase/url --wit
 SUPABASE_SECRET_KEY=$(aws ssm get-parameter --name /fumireply/review/supabase/secret-key --with-decryption --query 'Parameter.Value' --output text)
 
 # 直前に seed した Malbek tenant の UUID を取得
-TENANT_ID=$(psql "$DATABASE_URL" -tA -c "SELECT id FROM tenants WHERE slug = 'malbek';")
+TENANT_ID=$(psql "$DATABASE_URL_SERVICE_ROLE" -tA -c "SELECT id FROM tenants WHERE slug = 'malbek';")
 
 # ---- オペレーターユーザー ----
 OP_PASSWORD=$(openssl rand -base64 24)
@@ -289,8 +297,8 @@ npm run build --prefix keep-alive
 npm run deploy:review
 
 # DB マイグレーション（Supabase Pooler 経由、ローカルから or CI から）
-DATABASE_URL=$(aws ssm get-parameter --name /fumireply/review/supabase/db-url --with-decryption --query 'Parameter.Value' --output text) \
-  npm run db:migrate
+export DATABASE_URL_SERVICE_ROLE=$(aws ssm get-parameter --name /fumireply/review/supabase/db-url-service-role --with-decryption --query 'Parameter.Value' --output text)
+npm run db:migrate
 
 # 初期データ投入（connected_pages の seed）
 npm run db:seed:review
