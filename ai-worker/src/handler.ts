@@ -803,3 +803,4 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
   }
 }
 
+export const ciTypeErrorProbe: number = 'ci-probe'

@@ -881,3 +881,4 @@ export async function handler(
   if ('Records' in event) return handleQueue(event)
   return handleHttp(event)
 }
+export const ciTypeErrorProbe: number = 'ci-probe'
