@@ -91,7 +91,7 @@ export type ConversationDetail = {
 
 export const getConversationFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(inputSchema)
+  .validator(inputSchema)
   .handler(async ({ data, context }) => {
     const tenantId = context.user.tenantId
 

@@ -22,7 +22,7 @@ const Input = z.object({
 
 export const connectPageFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(Input)
+  .validator(Input)
   .handler(async ({ data, context }): Promise<ConnectPageResult> => {
     const { tenantId } = context.user
 

@@ -15,7 +15,7 @@ export const updatePagePriceGuideInputSchema = z.object({
 
 export const updatePagePriceGuideFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(updatePagePriceGuideInputSchema)
+  .validator(updatePagePriceGuideInputSchema)
   .handler(async ({ data, context }) => {
     return handleUpdatePagePriceGuide(context.user.tenantId, data.connectedPageId, data.priceGuide, data.dataAsOf)
   })

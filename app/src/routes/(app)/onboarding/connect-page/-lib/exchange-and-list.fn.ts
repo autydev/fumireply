@@ -11,5 +11,5 @@ const Input = z.object({
 
 export const exchangeAndListFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(Input)
+  .validator(Input)
   .handler(async ({ data }) => performExchangeAndList(data))

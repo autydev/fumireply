@@ -26,7 +26,7 @@ const inputSchema = z.object({
 // active draft. #135: does nothing when a newer draft replaced the shown one.
 export const dismissDraftFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(inputSchema)
+  .validator(inputSchema)
   .handler(async ({ data, context }) => {
     const dismissed = await withTenant(context.user.tenantId, (tx) =>
       dismissDraft(tx, data.conversationId, data.shown),

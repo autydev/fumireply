@@ -17,7 +17,7 @@ const inputSchema = z.object({
 // 事前アップロード URL を発行する。キーはサーバー採番のみ (クライアント指定不可)。
 export const createUploadUrlFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(inputSchema)
+  .validator(inputSchema)
   .handler(async ({ data, context }) => {
     const tenantId = context.user.tenantId
     return withTenant(tenantId, (tx) => handleCreateUploadUrl(tx, tenantId, data))

@@ -26,7 +26,7 @@ export type DraftStatus = {
 
 export const getDraftStatusFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(inputSchema)
+  .validator(inputSchema)
   .handler(async ({ data, context }): Promise<DraftStatus> => {
     return withTenant(context.user.tenantId, async (tx) => {
       const rows = await tx

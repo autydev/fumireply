@@ -21,7 +21,7 @@ const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000
 export const listConversationsFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
   // #87: q があるときは、顧客名・PSID・本文の部分一致で絞る
-  .inputValidator(z.object({ q: z.string().max(SEARCH_MAX_LENGTH).optional() }).optional())
+  .validator(z.object({ q: z.string().max(SEARCH_MAX_LENGTH).optional() }).optional())
   .handler(async ({ data, context }) => {
     const rows = await withTenant(context.user.tenantId, async (tx) => {
       return queryConversations(tx, data?.q)

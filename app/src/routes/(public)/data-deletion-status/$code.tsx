@@ -6,7 +6,7 @@ import { PublicShell } from '../-components/PublicShell'
 const CONFIRMATION_CODE_PATTERN = /^[0-9a-fA-F]{32}$/
 
 const getDeletionStatus = createServerFn({ method: 'GET' })
-  .inputValidator((code: string) => {
+  .validator((code: string) => {
     if (!CONFIRMATION_CODE_PATTERN.test(code)) throw notFound()
     return code
   })
