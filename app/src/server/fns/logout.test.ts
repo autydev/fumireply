@@ -39,7 +39,7 @@ describe('performLogout', () => {
       return undefined
     })
 
-    const { performLogout } = await import('./logout.fn')
+    const { performLogout } = await import('./logout.server')
     const result = await performLogout()
 
     expect(mockSetSession).toHaveBeenCalledWith({
@@ -63,7 +63,7 @@ describe('performLogout', () => {
   it('skips signOut but still clears cookies when cookies are absent', async () => {
     mockGetCookie.mockReturnValue(undefined)
 
-    const { performLogout } = await import('./logout.fn')
+    const { performLogout } = await import('./logout.server')
     const result = await performLogout()
 
     expect(mockSetSession).not.toHaveBeenCalled()
@@ -89,7 +89,7 @@ describe('performLogout', () => {
     })
     mockSignOut.mockRejectedValueOnce(new Error('Network error'))
 
-    const { performLogout } = await import('./logout.fn')
+    const { performLogout } = await import('./logout.server')
     const result = await performLogout()
 
     expect(mockSetCookie).toHaveBeenCalledWith(
