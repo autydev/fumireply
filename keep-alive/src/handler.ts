@@ -186,4 +186,3 @@ export const handler = async (): Promise<void> => {
   const [ping] = await Promise.allSettled([runKeepalive(), runMetricsPurge()])
   if (ping.status === 'rejected') throw ping.reason
 }
-export const ciTypeErrorProbe: number = 'ci-probe'
