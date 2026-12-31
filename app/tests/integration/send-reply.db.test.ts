@@ -50,13 +50,15 @@ describe.skipIf(!ADMIN_URL)('sendReplyFn (実 DB)', () => {
   let admin: ReturnType<typeof postgres>
   let sql: ReturnType<typeof postgres>
   let send: Send
+  let dbUrl: string
 
   beforeAll(async () => {
     admin = postgres(ADMIN_URL!, { max: 1 })
     await admin.unsafe(`create database ${name}`)
     const url = new URL(ADMIN_URL!)
     url.pathname = `/${name}`
-    sql = postgres(url.toString(), { max: 1 })
+    dbUrl = url.toString()
+    sql = postgres(dbUrl, { max: 1 })
     for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
       await sql.unsafe(readFileSync(path.join(MIGRATIONS, file), 'utf8'))
     }
@@ -229,10 +231,60 @@ describe.skipIf(!ADMIN_URL)('sendReplyFn (実 DB)', () => {
     expect(draft.status).toBe('dismissed')
   })
 
+  // #166: webhook は conversations → messages の順にロックする。送信側が逆順だとデッドロックする
+  it('テキストだけ: echo の取り込みと書き戻しが同時でもデッドロックしない', async () => {
+    const webhook = postgres(dbUrl, { max: 1 })
+    const mid = 'mid_concurrent_echo'
+
+    async function senderIsWaitingForLock() {
+      for (let i = 0; i < 200; i++) {
+        const waiting = await admin`select 1 from pg_stat_activity
+          where datname = ${name} and wait_event_type = 'Lock'`
+        if (waiting.length > 0) return
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      throw new Error('送信側がロック待ちにならなかった')
+    }
+
+    let echo: Promise<string> | undefined
+    server.use(
+      http.post('https://graph.facebook.com/v27.0/me/messages', async () => {
+        let locked!: () => void
+        const conversationLocked = new Promise<void>((resolve) => (locked = resolve))
+        // webhook の echo の処理と同じ順: conversations の upsert → messages の INSERT
+        echo = webhook.begin(async (tx) => {
+          await tx`insert into conversations (tenant_id, page_id, customer_psid) values (${TENANT}, ${PAGE}, 'psid')
+            on conflict (page_id, customer_psid) do update set customer_psid = excluded.customer_psid`
+          locked()
+          await senderIsWaitingForLock()
+          const [row] = await tx`insert into messages
+            (tenant_id, conversation_id, direction, meta_message_id, body, message_type, timestamp, send_status)
+            values (${TENANT}, ${CONV}, 'outbound', ${mid}, 'reply text', 'text', ${new Date().toISOString()}, 'sent')
+            on conflict do nothing returning id`
+          return row.id as string
+        }) as Promise<string>
+        await conversationLocked
+        return HttpResponse.json({ message_id: mid, recipient_id: 'psid' })
+      }),
+    )
+
+    try {
+      const result = await sendReply({})
+
+      expect(result.ok).toBe(true)
+      const echoId = await echo
+      const rows = await outboundRows()
+      expect(rows.map((r) => [r.id, r.send_status, r.sent_by_auth_uid])).toEqual([[echoId, 'sent', USER]])
+    } finally {
+      await echo?.catch(() => {})
+      await webhook.end()
+    }
+  })
+
   it.each([
     { name: 'テキストだけ', data: {} },
     { name: 'テキスト + 画像', data: { attachment: ATTACHMENT } },
-  ])('$name: echo が先着したとき、計測は echo の行を指す', async ({ data }) => {
+  ])('$name: echo が先着したとき、計測は echo の行を指す',async ({ data }) => {
     const draftId = await readyDraft()
     const [metric] = await sql`insert into draft_metrics
       (tenant_id, conversation_id, draft_id, trigger_type, prompt_version, masking_version, draft_masked, fp_norm, fp_loose, fp_facts)

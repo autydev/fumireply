@@ -135,6 +135,8 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
         // 006: echo が `mid` 書き戻し前に到着して同 mid で既に行を作っているケースを catch。
         // UNIQUE 違反のときは tentative 行を DELETE して echo 行に sentByAuthUid を attribute。
         // 最終的に 1 行に収束させる (FR-008a)。
+        // #166: conversations を messages より先にロックする。webhook の echo の処理と逆順だとデッドロックする
+        await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
         let finalMessageId = prep.insertedId
         try {
           // #166: 違反した文は savepoint まで戻す。そうしないと、同じ tx の後続の文が実行できない
@@ -164,7 +166,6 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
             throw err
           }
         }
-        await tx.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, data.conversationId))
         // Consume the draft: sending a reply answers the pending batch.
         const adjusted = await consumeDraft(tx, data.conversationId, data.repliedToInboundId, [finalMessageId])
         return {
