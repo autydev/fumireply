@@ -56,6 +56,21 @@ npm run dev
 - ローカル URL: `http://localhost:3000`
 - 初期ログイン: Supabase ダッシュボードで作成したユーザー（後述 2.6 参照）
 
+### 表を追加するとき (#181)
+
+アプリは一般ロール `fumireply_app` で接続する（本番の接続文字列の切替は #181 の手順で行う）。テナントのデータを持つ表を追加するときは、同じ migration に次の 3 つを入れる。`drizzle-kit generate` はこれらを出力しないので、生成された SQL に手で追記する。
+
+```sql
+ALTER TABLE "<表>" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+CREATE POLICY tenant_isolation ON "<表>"
+  FOR ALL
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
+  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);--> statement-breakpoint
+GRANT SELECT, INSERT, UPDATE, DELETE ON "<表>" TO fumireply_app;
+```
+
+管理者の接続だけが使う表（`tenants`、`deletion_log` のような表）には許可を付けず、`app/tests/integration/app-role.db.test.ts` の `ADMIN_ONLY` に加える。
+
 **ローカル開発時の注意**: 認証フローのローカル検証は、本番と同じ Supabase プロジェクト（または別途 dev 用 Supabase プロジェクト）に対して行う。Supabase Auth はローカルモック（`supabase start` でローカル起動）も可能だが、MVP では本物の Supabase プロジェクトを直接叩く方がシンプル。
 
 ---

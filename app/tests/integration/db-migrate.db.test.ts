@@ -82,5 +82,26 @@ describe('db:migrate の接続先', () => {
         await sql.end()
       }
     }, 90_000)
+
+    // fumireply_app は DB をまたいで共有されるので、2 つ目以降の DB でも通ることを確かめる (#181)。
+    it('同じサーバーの別の DB にも、続けても並行しても適用できる', async () => {
+      const names = [1, 2, 3].map((n) => `${name}_${n}`)
+      try {
+        for (const db of names) await admin.unsafe(`create database ${db}`)
+        const run = (db: string) => {
+          const target = new URL(url)
+          target.pathname = `/${db}`
+          return migrate({ DATABASE_URL: '', DATABASE_URL_SERVICE_ROLE: target.toString() })
+        }
+        const [first, ...rest] = names
+        const sequential = await run(first!)
+        expect(sequential.ok, sequential.output).toBe(true)
+        for (const result of await Promise.all(rest.map(run))) {
+          expect(result.ok, result.output).toBe(true)
+        }
+      } finally {
+        for (const db of names) await admin.unsafe(`drop database if exists ${db} with (force)`)
+      }
+    }, 180_000)
   })
 })

@@ -50,6 +50,13 @@
       "when": 1798343312348,
       "tag": "0006_draft_metrics",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798729330997,
+      "tag": "0007_app_role",
+      "breakpoints": true
     }
   ]
 }
