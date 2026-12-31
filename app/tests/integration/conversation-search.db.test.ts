@@ -1,6 +1,6 @@
 // @vitest-environment node
 // 受信箱の検索 (#87) を実際の Postgres で確かめる。TEST_DATABASE_URL (データベースを
-// 作れるロール) を指定したときだけ実行する。CI では実行されない。
+// 作れるロール) を指定したときだけ実行する (CI は指定して実行する)。
 //   TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npx vitest run db.test
 
 import { readdirSync, readFileSync } from 'node:fs'

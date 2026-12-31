@@ -4,7 +4,7 @@
 
 ## マージ前
 
-- CI が実行するのは app の typecheck / lint / test / build だけ。`ai-worker/` と `webhook/` を変えた場合は、それぞれで `npm run typecheck` と `npx vitest run` を実行し、結果を PR に書く
+- CI は app の typecheck / lint / test / build と、`webhook/`、`ai-worker/`、`keep-alive/` の typecheck / test を実行する。実 DB テスト (`*.db.test.ts`) も使い捨ての Postgres で実行する
 
 ## デプロイ後の監視
 
