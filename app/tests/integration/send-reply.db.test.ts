@@ -1,6 +1,6 @@
 // @vitest-environment node
 // 本番の送信経路 (sendReplyFn) を実際の Postgres で確かめる (#86)。TEST_DATABASE_URL を
-// 指定したときだけ実行する。CI では実行されない。
+// 指定したときだけ実行する (CI は指定して実行する)。
 //   TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npx vitest run db.test
 
 import { readdirSync, readFileSync } from 'node:fs'

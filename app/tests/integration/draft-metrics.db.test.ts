@@ -1,6 +1,6 @@
 // @vitest-environment node
 // 実際の Postgres で計測のハッシュ消去を確かめる (#129)。TEST_DATABASE_URL (データベースを
-// 作れるロール) を指定したときだけ実行する。CI では実行されない。
+// 作れるロール) を指定したときだけ実行する (CI は指定して実行する)。
 //   TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npx vitest run db.test
 
 import { readdirSync, readFileSync } from 'node:fs'
