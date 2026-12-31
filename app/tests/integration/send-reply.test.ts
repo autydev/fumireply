@@ -401,4 +401,44 @@ describe('send-reply integration — 送信成功時の下書きの破棄', () =
       if (dismissed) expect(updated.indexOf(conversations)).toBeLessThan(updated.indexOf(aiDrafts))
     },
   )
+
+  // #86 低2件: 時刻を寄せるとき、失敗した画像の行も対象に含め、
+  // テキスト → 画像の順に 1ms ずつずらして表示順を保つ
+  it.each([
+    { name: 'テキスト + 画像が両方成功', imageFails: false },
+    { name: '画像だけ失敗 (partial)', imageFails: true },
+  ])('$name: 新しいテキスト受信の直前に順序を保って寄せる', async ({ imageFails }) => {
+    s3Mock.on(HeadObjectCommand).resolves({ ContentType: 'image/png', ContentLength: 500 })
+    server.use(
+      http.post(META_SEND_URL, async ({ request }) => {
+        const b = (await request.json()) as { message?: { attachment?: unknown } }
+        return b.message?.attachment && imageFails
+          ? HttpResponse.json({ error: { code: 100 } }, { status: 400 })
+          : HttpResponse.json({ message_id: 'mid_ok', recipient_id: PSID })
+      }),
+    )
+
+    const mockTx = buildTx({ consumeSelects: [pressedAt, newTextAt] })
+    await handleSendReply(mockTx, TENANT_ID, USER_ID, {
+      conversationId: CONV_ID,
+      body: 'reply text',
+      attachment,
+      repliedToInboundId: PRESSED,
+    })
+
+    // update チェーンの set() 呼び出しから timestamp だけの更新を拾う
+    const updateMock = vi.mocked(mockTx.update)
+    const adjustedTimestamps = updateMock.mock.results
+      .flatMap((r) => (r.value as { set: { mock: { calls: unknown[][] } } }).set.mock.calls)
+      .map(([values]) => values as { timestamp?: Date })
+      .filter((v) => v.timestamp instanceof Date && Object.keys(v).length === 1)
+      .map((v) => v.timestamp!.toISOString())
+    expect(adjustedTimestamps).toEqual([
+      '2026-01-01T00:00:02.998Z', // テキスト
+      '2026-01-01T00:00:02.999Z', // 画像 (失敗した場合も含む)
+    ])
+    // 下書きは破棄されない
+    const updated = updateMock.mock.calls.map(([table]) => table as unknown)
+    expect(updated.includes(aiDrafts)).toBe(false)
+  })
 })
