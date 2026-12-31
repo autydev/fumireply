@@ -31,16 +31,28 @@ const TEST_HASH_SALT = 'test-hash-salt-xyz'
 const TEST_PSID = 'psid_67890'
 const TEST_CODE = 'abcdef1234567890abcdef1234567890'
 
-function buildSignedRequest(psid: string, appSecret: string): string {
-  const payload = JSON.stringify({
+function encodePayload(payload: string): string {
+  return Buffer.from(payload).toString('base64url')
+}
+
+// 任意の payload 文字列に、正しい秘密鍵で署名する
+function signPayload(payload: string, appSecret: string): string {
+  const payloadB64 = encodePayload(payload)
+  const sigB64 = createHmac('sha256', appSecret).update(payloadB64).digest('base64url')
+  return `${sigB64}.${payloadB64}`
+}
+
+function payloadObject(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
     algorithm: 'HMAC-SHA256',
     issued_at: Math.floor(Date.now() / 1000),
-    user_id: psid,
-  })
-  const payloadB64 = Buffer.from(payload).toString('base64url')
-  const sig = createHmac('sha256', appSecret).update(payloadB64).digest()
-  const sigB64 = Buffer.from(sig).toString('base64url')
-  return `${sigB64}.${payloadB64}`
+    user_id: TEST_PSID,
+    ...overrides,
+  }
+}
+
+function buildSignedRequest(psid: string, appSecret: string): string {
+  return signPayload(JSON.stringify(payloadObject({ user_id: psid })), appSecret)
 }
 
 function buildPostRequest(signedRequest: string): Request {
@@ -152,5 +164,118 @@ describe('POST /api/data-deletion/ (handleDataDeletion)', () => {
     const response = await handleDataDeletion(buildPostRequest(sr))
 
     expect(response.status).toBe(500)
+  })
+})
+
+// SSM の値はモジュール内に 5 分間キャッシュされるため、ケースごとに別のパラメータ名を使う。
+// 戻り値は呼び出し順ではなくパラメータ名で決める。
+describe('handleDataDeletion: 拒否する分岐', () => {
+  let seq = 0
+  let appSecretKey: string
+  let hashSaltKey: string
+  let ssmValues: Record<string, string | Error>
+
+  beforeEach(() => {
+    seq += 1
+    appSecretKey = `/test/${seq}/app-secret`
+    hashSaltKey = `/test/${seq}/hash-salt`
+    ssmValues = { [appSecretKey]: TEST_APP_SECRET, [hashSaltKey]: TEST_HASH_SALT }
+
+    vi.stubEnv('META_APP_SECRET_SSM_KEY', appSecretKey)
+    vi.stubEnv('DELETION_LOG_HASH_SALT_SSM_KEY', hashSaltKey)
+
+    mockSsmSend.mockReset()
+    mockSsmSend.mockImplementation(async ({ Name }: { Name: string }) => {
+      const value = ssmValues[Name]
+      if (value instanceof Error) throw value
+      return { Parameter: { Value: value } }
+    })
+  })
+
+  async function expectStatus(signedRequest: string, status: number): Promise<Response> {
+    const response = await handleDataDeletion(buildPostRequest(signedRequest))
+
+    expect(response.status).toBe(status)
+    expect(mockDeleteUserData).not.toHaveBeenCalled()
+    return response
+  }
+
+  // A1〜A4 は署名を正しいままにして、payload だけを変える
+  const expectSignedPayloadRejected = (payload: string) =>
+    expectStatus(signPayload(payload, TEST_APP_SECRET), 400)
+
+  it.each([
+    ['欠落', undefined],
+    ['none', 'none'],
+    ['HMAC-SHA1', 'HMAC-SHA1'],
+  ])('A1: algorithm が HMAC-SHA256 でなければ拒否する (%s)', async (_label, algorithm) => {
+    await expectSignedPayloadRejected(JSON.stringify(payloadObject({ algorithm })))
+  })
+
+  it.each([
+    ['欠落', undefined],
+    ['空文字', ''],
+    ['数値', 67890],
+    ['null', null],
+  ])('A2: user_id が空でない文字列でなければ拒否する (%s)', async (_label, userId) => {
+    await expectSignedPayloadRejected(JSON.stringify(payloadObject({ user_id: userId })))
+  })
+
+  it.each(['{', 'not-json', ''])(
+    'A3: payload が JSON として壊れていれば拒否する (%j)',
+    async (payload) => {
+      await expectSignedPayloadRejected(payload)
+    },
+  )
+
+  it.each(['null', '123', '"text"', '[]'])(
+    'A4: payload がオブジェクトでなければ拒否する (%s)',
+    async (payload) => {
+      await expectSignedPayloadRejected(payload)
+    },
+  )
+
+  it('A5: 署名後に user_id を差し替えたら拒否する', async () => {
+    const [signature] = buildSignedRequest(TEST_PSID, TEST_APP_SECRET).split('.')
+    const forged = encodePayload(JSON.stringify(payloadObject({ user_id: 'psid_other' })))
+
+    await expectStatus(`${signature}.${forged}`, 400)
+  })
+
+  it.each([
+    ['途中で切った署名', 10],
+    ['空の署名', 0],
+  ])('A6: 長さの違う署名は例外にせず拒否する (%s)', async (_label, length) => {
+    const [signature, payload] = buildSignedRequest(TEST_PSID, TEST_APP_SECRET).split('.')
+
+    await expectStatus(`${signature.slice(0, length)}.${payload}`, 400)
+  })
+
+  it('A7: "." がなければ拒否する', async () => {
+    await expectStatus('signed-request-without-separator', 400)
+  })
+
+  it.each([
+    ['SSM が例外を返す', new Error('SSM unavailable')],
+    ['値が空', ''],
+  ])('A8: app secret を取得できなければ 500 (%s)', async (_label, value) => {
+    ssmValues[appSecretKey] = value
+
+    const response = await expectStatus(buildSignedRequest(TEST_PSID, TEST_APP_SECRET), 500)
+    expect(await response.text()).toBe('Failed to fetch app secret')
+  })
+
+  it('A9: hash salt を取得できなければ 500', async () => {
+    ssmValues[hashSaltKey] = new Error('SSM unavailable')
+
+    const response = await expectStatus(buildSignedRequest(TEST_PSID, TEST_APP_SECRET), 500)
+    expect(await response.text()).toBe('Failed to fetch hash salt')
+  })
+
+  it('A10: hash salt の環境変数がなければ 500', async () => {
+    vi.stubEnv('DELETION_LOG_HASH_SALT_SSM_KEY', '')
+
+    const response = await expectStatus(buildSignedRequest(TEST_PSID, TEST_APP_SECRET), 500)
+    expect(await response.text()).toBe('Server misconfiguration')
   })
 })
