@@ -256,6 +256,8 @@ async function handleAttachmentSend(
 
   const partResults: PartResult[] = []
   let lastOkRow: { id: string; body: string; timestamp: Date } | undefined
+  // 失敗したパーツの行も含める。ai-worker は送信状態を見ずに最後の outbound を
+  // 境界にするため、失敗行が新しい受信より後に残ると下書きが作られない (#86)。
   const sentMessageIds: string[] = []
   let firstError: SendError | undefined
   let textMessageId: string | undefined
@@ -263,9 +265,9 @@ async function handleAttachmentSend(
   for (const part of parts) {
     const r = await runPartLive({ tenantId, sentByAuthUid, conversationId: data.conversationId, customerPsid: prep.customerPsid, pageAccessToken }, deadlineMs, part)
     partResults.push({ kind: part.kind, ok: r.ok, error: r.ok ? undefined : r.error })
+    sentMessageIds.push(r.ok ? r.row.id : r.rowId)
     if (r.ok) {
       lastOkRow = r.row
-      sentMessageIds.push(r.row.id)
       if (part.kind === 'text') textMessageId = r.row.id
     } else if (!firstError) firstError = r.error
   }
@@ -318,7 +320,7 @@ async function runPartLive(
   ctx: LivePartCtx,
   deadlineMs: number,
   part: SendPart,
-): Promise<{ ok: true; row: { id: string; body: string; timestamp: Date } } | { ok: false; error: SendError }> {
+): Promise<{ ok: true; row: { id: string; body: string; timestamp: Date } } | { ok: false; error: SendError; rowId: string }> {
   // TX_insert: pending 行
   const inserted = await withTenant(ctx.tenantId, async (tx) => {
     const rows = await tx
@@ -368,7 +370,7 @@ async function runPartLive(
     await withTenant(ctx.tenantId, async (tx) => {
       await tx.update(messages).set({ sendStatus: 'failed', sendError: 'meta_error' }).where(eq(messages.id, inserted.id))
     })
-    return { ok: false, error: 'meta_error' }
+    return { ok: false, error: 'meta_error', rowId: inserted.id }
   }
 
   // TX_update: sent/failed + echo claim
@@ -418,6 +420,6 @@ async function runPartLive(
         reason,
       })
     }
-    return { ok: false as const, error: sendError }
+    return { ok: false as const, error: sendError, rowId: inserted.id }
   })
 }

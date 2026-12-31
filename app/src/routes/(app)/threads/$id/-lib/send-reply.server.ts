@@ -116,7 +116,7 @@ export async function processSendPart(
   ctx: PartCtx,
   deadlineMs: number,
   part: SendPart,
-): Promise<{ ok: true; row: { id: string; body: string; timestamp: Date } } | { ok: false; error: SendError }> {
+): Promise<{ ok: true; row: { id: string; body: string; timestamp: Date } } | { ok: false; error: SendError; rowId: string }> {
   const insertValues =
     part.kind === 'text'
       ? {
@@ -219,7 +219,7 @@ export async function processSendPart(
       reason,
     })
   }
-  return { ok: false, error: sendError }
+  return { ok: false, error: sendError, rowId: inserted.id }
 }
 
 // Exported for unit testing — exercises the full DB + send flow via a mock tx.
@@ -304,14 +304,16 @@ export async function handleSendReply(
 
     const partResults: PartResult[] = []
     let lastOkRow: { id: string; body: string; timestamp: Date } | undefined
+    // 失敗したパーツの行も含める。ai-worker は送信状態を見ずに最後の outbound を
+    // 境界にするため、失敗行が新しい受信より後に残ると下書きが作られない (#86)。
     const sentMessageIds: string[] = []
     let firstError: SendError | undefined
     for (const part of parts) {
       const r = await processSendPart(tx, ctx, deadlineMs, part)
       partResults.push({ kind: part.kind, ok: r.ok, error: r.ok ? undefined : r.error })
+      sentMessageIds.push(r.ok ? r.row.id : r.rowId)
       if (r.ok) {
         lastOkRow = r.row
-        sentMessageIds.push(r.row.id)
       } else if (!firstError) firstError = r.error
     }
 

@@ -12,12 +12,15 @@ import type { TenantTx } from '~/server/db/with-tenant'
 // 呼ぶ側は、同じ tx で先に conversations の行を更新しておくこと。受信の取り込みも先に同じ行を
 // ロックするので、比較と破棄の間に新しい受信と下書きが割り込まない。
 //
-// 残す場合は、今回送った返信 (sentMessageIds) の timestamp を、その新しいテキスト受信の
-// 直前に寄せる。ai-worker は「最後の送信より後のテキスト受信」だけを未返信とみなすため、
-// 猶予中に届いた受信より後に返信が記録されていると、生成が始まる前に下書きが破棄される。
+// 残す場合は、今回の送信で作った行 (sentMessageIds、送信に失敗したパーツの行も含む) の
+// timestamp を、その新しいテキスト受信の直前に寄せる。ai-worker は送信状態を見ずに
+// 「最後の outbound より後のテキスト受信」だけを未返信とみなすため、失敗した画像の行が
+// 新しい受信より後に残っていると、それが境界になって下書きが作られない。
 // 返信はその受信より前の内容への返事なので、時刻を寄せても順序の意味は変わらない。
 // echo 行を引き継いだ場合も、その行の id を渡せば同じ扱いになる。
-// 戻り値は、寄せた後の timestamp (寄せていない場合は null)。
+// 複数パーツは渡された順に 1ms ずつずらす。同時刻だと表示順が id の並びで決まり、
+// 画像がテキストより上に表示されることがあるため。
+// 戻り値は、最後の行を寄せた後の timestamp (寄せていない場合は null)。
 export async function consumeDraft(
   tx: TenantTx,
   conversationId: string,
@@ -28,20 +31,27 @@ export async function consumeDraft(
     const newText = await earliestNewTextInbound(tx, conversationId, repliedToInboundId)
     if (newText) {
       if (sentMessageIds.length === 0) return null
-      const adjusted = new Date(newText.getTime() - 1)
-      const adjustedRows = await tx
-        .update(messages)
-        .set({ timestamp: adjusted })
-        .where(
-          and(
-            eq(messages.conversationId, conversationId),
-            eq(messages.direction, 'outbound'),
-            inArray(messages.id, sentMessageIds),
-            gte(messages.timestamp, newText),
-          ),
-        )
-        .returning({ id: messages.id })
-      return adjustedRows.length > 0 ? adjusted : null
+      let lastAdjusted: Date | null = null
+      for (const [index, id] of sentMessageIds.entries()) {
+        // 最後の行が新しい受信の 1ms 前になるよう、順に 1ms ずつずらす
+        const adjusted = new Date(newText.getTime() - (sentMessageIds.length - index))
+        const adjustedRows = await tx
+          .update(messages)
+          .set({ timestamp: adjusted })
+          .where(
+            and(
+              eq(messages.conversationId, conversationId),
+              eq(messages.direction, 'outbound'),
+              eq(messages.id, id),
+              gte(messages.timestamp, newText),
+            ),
+          )
+          .returning({ id: messages.id })
+        if (index === sentMessageIds.length - 1 && adjustedRows.length > 0) {
+          lastAdjusted = adjusted
+        }
+      }
+      return lastAdjusted
     }
   }
 
