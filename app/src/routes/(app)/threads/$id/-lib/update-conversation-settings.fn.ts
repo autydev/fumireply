@@ -8,7 +8,7 @@ import {
 
 export const updateConversationSettingsFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(updateConversationSettingsSchema)
+  .validator(updateConversationSettingsSchema)
   .handler(async ({ data, context }) => {
     const tenantId = context.user.tenantId
 

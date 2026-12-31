@@ -43,7 +43,7 @@ const inputSchema = z
 
 export const sendReplyFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(inputSchema)
+  .validator(inputSchema)
   .handler(async ({ data, context }): Promise<SendReplyResult> => {
     const tenantId = context.user.tenantId
     const sentByAuthUid = context.user.id

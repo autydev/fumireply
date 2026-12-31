@@ -9,7 +9,7 @@ const target = { conversationId: z.string().uuid(), draftMetricId: z.string().uu
 
 export const markDraftPresentedFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(z.object(target))
+  .validator(z.object(target))
   .handler(async ({ data, context }) => {
     await markPresented(context.user.tenantId, data.conversationId, data.draftMetricId)
     return { ok: true }
@@ -17,7 +17,7 @@ export const markDraftPresentedFn = createServerFn({ method: 'POST' })
 
 export const rateDraftFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(z.object({ ...target, rating: z.union([z.literal(1), z.literal(-1), z.null()]) }))
+  .validator(z.object({ ...target, rating: z.union([z.literal(1), z.literal(-1), z.null()]) }))
   .handler(async ({ data, context }) => {
     await rateDraft(context.user.tenantId, data.conversationId, data.draftMetricId, data.rating)
     return { ok: true }

@@ -19,5 +19,5 @@ export async function performSetLocale(data: z.infer<typeof SetLocaleInput>) {
 }
 
 export const setLocaleFn = createServerFn({ method: 'POST' })
-  .inputValidator(SetLocaleInput)
+  .validator(SetLocaleInput)
   .handler(({ data }) => performSetLocale(data))

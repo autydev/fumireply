@@ -7,7 +7,7 @@ export type { SaveDraftBodyResult } from './save-draft-body.server'
 
 export const saveDraftBodyFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(saveDraftBodySchema)
+  .validator(saveDraftBodySchema)
   .handler(async ({ data, context }) =>
     withTenant(context.user.tenantId, (tx) => handleSaveDraftBody(tx, data)),
   )

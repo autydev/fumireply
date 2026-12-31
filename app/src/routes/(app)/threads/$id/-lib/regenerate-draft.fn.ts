@@ -27,7 +27,7 @@ export type RegenerateDraftResult =
 
 export const regenerateDraftFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(inputSchema)
+  .validator(inputSchema)
   .handler(async ({ data, context }): Promise<RegenerateDraftResult> => {
     const tenantId = context.user.tenantId
     const trimmed = data.instruction?.trim()

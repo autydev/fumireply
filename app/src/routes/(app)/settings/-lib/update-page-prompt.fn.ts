@@ -13,7 +13,7 @@ export const updatePagePromptInputSchema = z.object({
 
 export const updatePagePromptFn = createServerFn({ method: 'POST' })
   .middleware([authMiddleware])
-  .inputValidator(updatePagePromptInputSchema)
+  .validator(updatePagePromptInputSchema)
   .handler(async ({ data, context }) => {
     return handleUpdatePagePrompt(context.user.tenantId, data.connectedPageId, data.customPrompt)
   })

@@ -61,7 +61,7 @@ describe('performSetLocale', () => {
 })
 
 // Import the same SetLocaleInput exported from the implementation so these tests
-// verify the actual inputValidator schema used by setLocaleFn, not a re-created copy.
+// verify the actual validator schema used by setLocaleFn, not a re-created copy.
 describe('setLocaleFn input schema (SetLocaleInput from implementation)', () => {
   it('accepts locale "en"', async () => {
     const { SetLocaleInput } = await import('~/lib/i18n/set-locale.fn')
