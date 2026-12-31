@@ -6,7 +6,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import postgres from 'postgres'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL
 const MIGRATIONS = path.resolve(__dirname, '../../src/server/db/migrations')
@@ -109,5 +109,100 @@ describe.skipIf(!ADMIN_URL)('deleteUserData (実 DB)', () => {
     expect(await count('conversations')).toBe(0)
     expect(await count('messages')).toBe(0)
     expect(await count('deletion_log')).toBe(1)
+  })
+
+  // 対象の範囲 (#161 H4)。上のケースは会話 1 件と実行順に依存するので、後ろに置いて毎回片付ける。
+  describe('削除する範囲', () => {
+    const TENANT2 = 'aaaaaaaa-aaaa-4aaa-9aaa-000000000002'
+    const PAGE2 = 'cccccccc-cccc-4ccc-9ccc-000000000002'
+
+    beforeAll(async () => {
+      await sql`insert into tenants (id, slug, name, plan, status) values (${TENANT2}, 't2', 'T2', 'free', 'active')`
+      await sql`insert into connected_pages (id, tenant_id, page_id, page_name, page_access_token_encrypted, webhook_verify_token_ssm_key)
+                values (${PAGE2}, ${TENANT2}, 'p2', 'P2', '\\x00', 'k')`
+    })
+
+    beforeEach(async () => {
+      await sql`delete from conversations`
+      mockDeleteMedia.mockReset()
+      mockDeleteMedia.mockResolvedValue(1)
+    })
+
+    // 会話と、その messages、ai_drafts、draft_metrics を 1 件ずつ作る
+    async function seed(tenantId: string, pageId: string, psid: string) {
+      const [conv] = await sql`insert into conversations (tenant_id, page_id, customer_psid)
+        values (${tenantId}, ${pageId}, ${psid}) returning id`
+      const id = conv.id as string
+      await sql`insert into messages (tenant_id, conversation_id, direction, body, message_type, timestamp)
+        values (${tenantId}, ${id}, 'inbound', 'hello', 'text', now())`
+      const [draft] = await sql`insert into ai_drafts (tenant_id, conversation_id, status)
+        values (${tenantId}, ${id}, 'ready') returning id`
+      await sql`insert into draft_metrics
+        (tenant_id, conversation_id, draft_id, trigger_type, prompt_version, masking_version)
+        values (${tenantId}, ${id}, ${draft.id as string}, 'auto', 'p', 'm1')`
+      return id
+    }
+
+    // 会話とその関連行の ID
+    async function rows(conversationId: string) {
+      const ids = async (table: 'messages' | 'ai_drafts' | 'draft_metrics') =>
+        (await sql`select id from ${sql(table)} where conversation_id = ${conversationId} order by id`).map(
+          (r) => r.id as string,
+        )
+      return {
+        conversations: (await sql`select id from conversations where id = ${conversationId}`).map(
+          (r) => r.id as string,
+        ),
+        messages: await ids('messages'),
+        aiDrafts: await ids('ai_drafts'),
+        draftMetrics: await ids('draft_metrics'),
+      }
+    }
+
+    const NONE = { conversations: [], messages: [], aiDrafts: [], draftMetrics: [] }
+
+    const logCount = async (confirmationCode: string) =>
+      Number(
+        (await sql`select count(*) from deletion_log where confirmation_code = ${confirmationCode}`)[0]
+          .count,
+      )
+
+    it('別の PSID の会話とその関連行は残る', async () => {
+      const target = await seed(TENANT, PAGE, 'psid-a')
+      const other = await seed(TENANT, PAGE, 'psid-a2')
+      const before = await rows(other)
+
+      const result = await deleteUserData('psid-a', 'salt')
+
+      expect(result.conversationCount).toBe(1)
+      expect(await rows(target)).toEqual(NONE)
+      expect(await rows(other)).toEqual(before)
+      expect(Object.values(before).map((ids) => ids.length)).toEqual([1, 1, 1, 1])
+    })
+
+    it('複数テナントにある同じ PSID は、すべて削除する', async () => {
+      const targets = [await seed(TENANT, PAGE, 'psid-a'), await seed(TENANT2, PAGE2, 'psid-a')]
+      const others = [await seed(TENANT, PAGE, 'psid-b'), await seed(TENANT2, PAGE2, 'psid-b')]
+      const before = await Promise.all(others.map(rows))
+
+      const result = await deleteUserData('psid-a', 'salt')
+
+      expect(result.conversationCount).toBe(2)
+      expect(await Promise.all(targets.map(rows))).toEqual([NONE, NONE])
+      expect(await Promise.all(others.map(rows))).toEqual(before)
+      expect(await logCount(result.confirmationCode)).toBe(1)
+    })
+
+    it('該当する PSID がなければ何も消さない', async () => {
+      const ids = [await seed(TENANT, PAGE, 'psid-a'), await seed(TENANT2, PAGE2, 'psid-b')]
+      const before = await Promise.all(ids.map(rows))
+
+      const result = await deleteUserData('psid-none', 'salt')
+
+      expect(result.conversationCount).toBe(0)
+      expect(await Promise.all(ids.map(rows))).toEqual(before)
+      expect(await logCount(result.confirmationCode)).toBe(0)
+      expect(mockDeleteMedia).not.toHaveBeenCalled()
+    })
   })
 })

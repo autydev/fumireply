@@ -3,10 +3,11 @@
 // 作れるロール) を指定したときだけ実行する。CI では実行されない。
 //   TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npx vitest run db.test
 
+import { randomUUID } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import postgres from 'postgres'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL
 const MIGRATIONS = path.resolve(__dirname, '../../src/server/db/migrations')
@@ -14,6 +15,7 @@ const MIGRATIONS = path.resolve(__dirname, '../../src/server/db/migrations')
 const TENANT = 'aaaaaaaa-aaaa-4aaa-9aaa-aaaaaaaaaaaa'
 const PAGE = 'cccccccc-cccc-4ccc-9ccc-cccccccccccc'
 const CONV = 'bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb'
+const CONV2 = 'bbbbbbbb-bbbb-4bbb-9bbb-000000000002'
 
 describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
   const name = `metrics_test_${Date.now()}`
@@ -58,6 +60,7 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
     await sql`insert into connected_pages (id, tenant_id, page_id, page_name, page_access_token_encrypted, webhook_verify_token_ssm_key)
               values (${PAGE}, ${TENANT}, 'p', 'P', '\\x00', 'k')`
     await sql`insert into conversations (id, tenant_id, page_id, customer_psid) values (${CONV}, ${TENANT}, ${PAGE}, 'psid')`
+    await sql`insert into conversations (id, tenant_id, page_id, customer_psid) values (${CONV2}, ${TENANT}, ${PAGE}, 'psid2')`
   })
 
   afterAll(async () => {
@@ -252,5 +255,149 @@ describe.skipIf(!ADMIN_URL)('draft-metrics (実 DB)', () => {
       saved: true,
     })
     expect(await body()).toBe('edited again')
+  })
+
+  // 下書きの破棄と時刻の寄せが及ぶ範囲 (#161 H5)
+  describe('consumeDraft の対象の範囲', () => {
+    const T0 = '2026-01-01T00:00:00.000Z'
+    const T2 = '2026-01-01T00:00:02.000Z'
+    const T3 = '2026-01-01T00:00:03.000Z'
+    const T5 = '2026-01-01T00:00:05.000Z'
+    const T6 = '2026-01-01T00:00:06.000Z'
+    const BEFORE_T3_2MS = '2026-01-01T00:00:02.998Z'
+    const BEFORE_T3_1MS = '2026-01-01T00:00:02.999Z'
+
+    beforeEach(async () => {
+      await sql`delete from draft_metrics`
+      await sql`delete from ai_drafts`
+      await sql`delete from messages`
+    })
+
+    async function message(
+      conversationId: string,
+      direction: 'inbound' | 'outbound',
+      time: string,
+      id: string = randomUUID(),
+    ) {
+      await sql`insert into messages (id, tenant_id, conversation_id, direction, body, message_type, timestamp)
+        values (${id}, ${TENANT}, ${conversationId}, ${direction}, 'hi', 'text', ${time})`
+      return id
+    }
+
+    async function draftIn(conversationId: string, status: 'ready' | 'failed') {
+      await sql`insert into ai_drafts (tenant_id, conversation_id, status)
+        values (${TENANT}, ${conversationId}, ${status})`
+    }
+
+    const run = (snapshot?: string | null, sentIds: string[] = []) =>
+      withTenant(TENANT, (tx) => consume.consumeDraft(tx, CONV, snapshot, sentIds))
+
+    const statuses = async (conversationId: string) =>
+      (await sql`select status from ai_drafts where conversation_id = ${conversationId}`)
+        .map((r) => r.status as string)
+        .sort()
+
+    const timeOf = async (id: string) =>
+      new Date((await sql`select timestamp from messages where id = ${id}`)[0].timestamp).toISOString()
+
+    it('別の会話の下書きは破棄しない', async () => {
+      for (const conversationId of [CONV, CONV2]) {
+        await draftIn(conversationId, 'ready')
+        await draftIn(conversationId, 'failed')
+      }
+
+      await run()
+
+      expect(await statuses(CONV)).toEqual(['dismissed', 'dismissed'])
+      expect(await statuses(CONV2)).toEqual(['failed', 'ready'])
+    })
+
+    it('別の会話の新しいテキスト受信は、残す理由にならない', async () => {
+      const pressed = await message(CONV, 'inbound', T0)
+      await message(CONV2, 'inbound', T3)
+      await draftIn(CONV, 'ready')
+
+      expect(await run(pressed)).toBeNull()
+      expect(await statuses(CONV)).toEqual(['dismissed'])
+    })
+
+    it.each([
+      ['大きければ下書きを残す', 'ffffffff-ffff-4fff-9fff-ffffffffffff', 'ready'],
+      ['小さければ下書きを破棄する', '11111111-1111-4111-9111-111111111111', 'dismissed'],
+    ])('同時刻の受信は、ID が%s', async (_label, otherId, expected) => {
+      const pressed = await message(CONV, 'inbound', T0, '88888888-8888-4888-9888-888888888888')
+      await message(CONV, 'inbound', T0, otherId)
+      await draftIn(CONV, 'ready')
+
+      await run(pressed)
+
+      expect(await statuses(CONV)).toEqual([expected])
+    })
+
+    it('返信と新しい受信が同時刻でも、返信を直前に寄せる', async () => {
+      const pressed = await message(CONV, 'inbound', T0)
+      await message(CONV, 'inbound', T3)
+      const reply = await message(CONV, 'outbound', T3)
+
+      const result = await run(pressed, [reply])
+
+      expect(await timeOf(reply)).toBe(BEFORE_T3_1MS)
+      expect(result?.toISOString()).toBe(BEFORE_T3_1MS)
+    })
+
+    it('押した時点の受信が見つからなければ破棄する', async () => {
+      await message(CONV, 'inbound', T3)
+      const reply = await message(CONV, 'outbound', T5)
+      await draftIn(CONV, 'ready')
+
+      expect(await run(randomUUID(), [reply])).toBeNull()
+      expect(await statuses(CONV)).toEqual(['dismissed'])
+      expect(await timeOf(reply)).toBe(T5)
+    })
+
+    it('別の会話の受信 ID は、見つからない扱いにする', async () => {
+      const otherPressed = await message(CONV2, 'inbound', T0)
+      await message(CONV, 'inbound', T3)
+      await draftIn(CONV, 'ready')
+
+      expect(await run(otherPressed)).toBeNull()
+      expect(await statuses(CONV)).toEqual(['dismissed'])
+    })
+
+    it('複数パーツは渡した順に 1ms ずつ寄せ、最後の時刻を返す', async () => {
+      const pressed = await message(CONV, 'inbound', T0)
+      await message(CONV, 'inbound', T3)
+      const first = await message(CONV, 'outbound', T5)
+      const second = await message(CONV, 'outbound', T6)
+
+      const result = await run(pressed, [first, second])
+
+      expect(await timeOf(first)).toBe(BEFORE_T3_2MS)
+      expect(await timeOf(second)).toBe(BEFORE_T3_1MS)
+      expect(result?.toISOString()).toBe(BEFORE_T3_1MS)
+    })
+
+    it('返信が新しい受信より前なら、時刻を変えない', async () => {
+      const pressed = await message(CONV, 'inbound', T0)
+      const reply = await message(CONV, 'outbound', T2)
+      await message(CONV, 'inbound', T3)
+      await draftIn(CONV, 'ready')
+
+      expect(await run(pressed, [reply])).toBeNull()
+      expect(await timeOf(reply)).toBe(T2)
+      expect(await statuses(CONV)).toEqual(['ready'])
+    })
+
+    it('別の会話の行は寄せない', async () => {
+      const pressed = await message(CONV, 'inbound', T0)
+      await message(CONV, 'inbound', T3)
+      const otherReply = await message(CONV2, 'outbound', T5)
+      const reply = await message(CONV, 'outbound', T5)
+
+      await run(pressed, [otherReply, reply])
+
+      expect(await timeOf(otherReply)).toBe(T5)
+      expect(await timeOf(reply)).toBe(BEFORE_T3_1MS)
+    })
   })
 })
