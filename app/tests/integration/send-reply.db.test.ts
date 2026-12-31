@@ -43,7 +43,7 @@ const CONV = 'bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb'
 
 type Send = (args: unknown) => Promise<{ ok: boolean }>
 
-describe.skipIf(!ADMIN_URL)('sendReplyFn テキスト + 画像 (実 DB)', () => {
+describe.skipIf(!ADMIN_URL)('sendReplyFn (実 DB)', () => {
   const name = `send_reply_test_${Date.now()}`
   const s3Mock = mockClient(S3Client)
   const server = setupServer()
@@ -89,6 +89,7 @@ describe.skipIf(!ADMIN_URL)('sendReplyFn テキスト + 画像 (実 DB)', () => 
   beforeEach(async () => {
     server.resetHandlers()
     s3Mock.reset()
+    await sql`delete from draft_metrics`
     await sql`delete from ai_drafts`
     await sql`delete from messages`
   })
@@ -162,4 +163,106 @@ describe.skipIf(!ADMIN_URL)('sendReplyFn テキスト + 画像 (実 DB)', () => 
       }
     },
   )
+
+  // #166: 送信結果を書き戻す前に、webhook が同じ mid の echo を取り込む
+  const ATTACHMENT = {
+    s3Key: `${TENANT}/${CONV}/outbound/eeeeeeee-eeee-4eee-9eee-eeeeeeeeeeee/0`,
+  }
+
+  // Meta が応答する前に echo の行を commit する。作る列は webhook の echo の INSERT に合わせる
+  function echoArrivesFirst() {
+    const echoes: { id: string; type: string }[] = []
+    server.use(
+      http.post('https://graph.facebook.com/v27.0/me/messages', async ({ request }) => {
+        const { message } = (await request.json()) as { message: { text?: string } }
+        const type = message.text === undefined ? 'image' : 'text'
+        const mid = `mid_echo_${echoes.length}_${type}`
+        const [row] = await sql`insert into messages
+          (tenant_id, conversation_id, direction, meta_message_id, body, message_type, timestamp, send_status)
+          values (${TENANT}, ${CONV}, 'outbound', ${mid}, ${message.text ?? ''}, ${type}, ${new Date().toISOString()}, 'sent')
+          returning id`
+        echoes.push({ id: row.id as string, type })
+        return HttpResponse.json({ message_id: mid, recipient_id: 'psid' })
+      }),
+    )
+    return echoes
+  }
+
+  async function readyDraft() {
+    const [row] = await sql`insert into ai_drafts (tenant_id, conversation_id, status, body)
+      values (${TENANT}, ${CONV}, 'ready', 'draft') returning id`
+    return row.id as string
+  }
+
+  const outboundRows = () =>
+    sql`select id, message_type, send_status, sent_by_auth_uid from messages
+        where direction = 'outbound' order by timestamp, id`
+
+  const sendReply = (data: Record<string, unknown>) =>
+    send({
+      data: { conversationId: CONV, body: 'reply text', ...data },
+      context: { user: { tenantId: TENANT, id: USER } },
+    })
+
+  const mockImageUpload = () =>
+    s3Mock.on(HeadObjectCommand).resolves({ ContentType: 'image/png', ContentLength: 500 })
+
+  it.each([
+    { name: 'テキストだけ', data: {}, types: ['text'] },
+    { name: 'テキスト + 画像', data: { attachment: ATTACHMENT }, types: ['text', 'image'] },
+  ])('$name: echo が先着しても成功し、echo の行だけが残る', async ({ data, types }) => {
+    const pressed = await inbound(new Date(Date.now() - 60_000))
+    await readyDraft()
+    mockImageUpload()
+    const echoes = echoArrivesFirst()
+
+    const result = await sendReply({ ...data, repliedToInboundId: pressed })
+
+    expect(result.ok).toBe(true)
+    // Meta への送信回数
+    expect(echoes.map((e) => e.type)).toEqual(types)
+    const rows = await outboundRows()
+    expect(rows.map((r) => [r.id, r.message_type, r.send_status, r.sent_by_auth_uid])).toEqual(
+      echoes.map((e) => [e.id, e.type, 'sent', USER]),
+    )
+    const [draft] = await sql`select status from ai_drafts`
+    expect(draft.status).toBe('dismissed')
+  })
+
+  it.each([
+    { name: 'テキストだけ', data: {} },
+    { name: 'テキスト + 画像', data: { attachment: ATTACHMENT } },
+  ])('$name: echo が先着したとき、計測は echo の行を指す', async ({ data }) => {
+    const draftId = await readyDraft()
+    const [metric] = await sql`insert into draft_metrics
+      (tenant_id, conversation_id, draft_id, trigger_type, prompt_version, masking_version, draft_masked, fp_norm, fp_loose, fp_facts)
+      values (${TENANT}, ${CONV}, ${draftId}, 'auto', 'p', 'm1', 'text', 'n', 'l', 'f') returning id`
+    mockImageUpload()
+    const echoes = echoArrivesFirst()
+
+    const result = await sendReply({ ...data, draftMetricId: metric.id as string })
+
+    expect(result.ok).toBe(true)
+    const [row] = await sql`select outcome, sent_message_id from draft_metrics`
+    expect([row.outcome, row.sent_message_id]).toEqual(['sent', echoes[0].id])
+  })
+
+  it.each([
+    { name: 'テキストだけ', data: {} },
+    { name: 'テキスト + 画像', data: { attachment: ATTACHMENT } },
+  ])('$name: meta_message_id の重複以外の DB エラーは例外にする', async ({ data }) => {
+    await sql`alter table messages add constraint test_reject_sent check (send_status <> 'sent')`
+    try {
+      mockImageUpload()
+      server.use(
+        http.post('https://graph.facebook.com/v27.0/me/messages', () =>
+          HttpResponse.json({ message_id: 'mid_reject', recipient_id: 'psid' }),
+        ),
+      )
+
+      await expect(sendReply(data)).rejects.toMatchObject({ cause: { code: '23514' } })
+    } finally {
+      await sql`alter table messages drop constraint test_reject_sent`
+    }
+  })
 })

@@ -137,10 +137,13 @@ export const sendReplyFn = createServerFn({ method: 'POST' })
         // 最終的に 1 行に収束させる (FR-008a)。
         let finalMessageId = prep.insertedId
         try {
-          await tx
-            .update(messages)
-            .set({ sendStatus: 'sent', metaMessageId: sendResult.messageId })
-            .where(eq(messages.id, prep.insertedId))
+          // #166: 違反した文は savepoint まで戻す。そうしないと、同じ tx の後続の文が実行できない
+          await tx.transaction(async (sp) => {
+            await sp
+              .update(messages)
+              .set({ sendStatus: 'sent', metaMessageId: sendResult.messageId })
+              .where(eq(messages.id, prep.insertedId))
+          })
         } catch (err) {
           if (isUniqueViolation(err, META_MESSAGE_ID_UNIQUE)) {
             await tx.delete(messages).where(eq(messages.id, prep.insertedId))
@@ -378,7 +381,10 @@ async function runPartLive(
     if (sendResult.ok) {
       let finalMessageId = inserted.id
       try {
-        await tx.update(messages).set({ sendStatus: 'sent', metaMessageId: sendResult.messageId }).where(eq(messages.id, inserted.id))
+        // #166: 違反した文は savepoint まで戻す (テキストのみの経路と同じ)
+        await tx.transaction(async (sp) => {
+          await sp.update(messages).set({ sendStatus: 'sent', metaMessageId: sendResult.messageId }).where(eq(messages.id, inserted.id))
+        })
       } catch (err) {
         if (isUniqueViolation(err, META_MESSAGE_ID_UNIQUE)) {
           await tx.delete(messages).where(eq(messages.id, inserted.id))

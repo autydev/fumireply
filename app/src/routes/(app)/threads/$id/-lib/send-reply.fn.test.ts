@@ -130,6 +130,10 @@ function buildMockTx(opts: {
   let limitCallCount = 0
 
   return {
+    // savepoint。中の文は同じ mock に流す
+    transaction(this: TenantTx, fn: (sp: TenantTx) => Promise<unknown>) {
+      return fn(this)
+    },
     select: vi.fn().mockReturnThis(),
     from: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
