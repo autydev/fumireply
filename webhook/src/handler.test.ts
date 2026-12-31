@@ -1529,3 +1529,142 @@ describe('customer name fetch (#74)', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+// #165 (H6): ページ検索の条件が、受信メッセージの保存先テナントを決める。
+// 固定の行を返すモックだと条件の欠落を見逃すので、受け取った条件に含まれる項目だけで絞る。
+describe('POST /api/webhook — ページ検索 (#165)', () => {
+  type Page = {
+    pageId: string
+    isActive: boolean
+    tenantId: string
+    id: string
+    pageAccessTokenEncrypted: Buffer
+  }
+
+  const page = (suffix: 'a' | 'b', isActive = true): Page => ({
+    pageId: `page-${suffix}`,
+    isActive,
+    tenantId: `tenant-${suffix}`,
+    id: `page-uuid-${suffix}`,
+    pageAccessTokenEncrypted: Buffer.alloc(32),
+  })
+
+  function registerPages(...pages: Page[]): void {
+    mockDbAdminWhere.mockImplementation(async (condition: SQL) => {
+      const query = new PgDialect().sqlToQuery(condition)
+      const valueOf = (column: string): unknown => {
+        const match = query.sql.match(new RegExp(`"connected_pages"\\."${column}" = \\$(\\d+)`))
+        return match ? query.params[Number(match[1]) - 1] : undefined
+      }
+      const pageId = valueOf('page_id')
+      const isActive = valueOf('is_active')
+      return pages.filter(
+        (p) =>
+          (pageId === undefined || p.pageId === pageId) &&
+          (isActive === undefined || p.isActive === isActive),
+      )
+    })
+  }
+
+  const receive = (...suffixes: Array<'a' | 'b'>) =>
+    handler(
+      makePostEvent({
+        object: 'page',
+        entry: suffixes.map((suffix) => ({
+          id: `page-${suffix}`,
+          time: 1735689600000,
+          messaging: [
+            {
+              sender: { id: `customer-${suffix}` },
+              recipient: { id: `page-${suffix}` },
+              timestamp: 1735689600000,
+              message: { mid: `m_${suffix}`, text: 'Hello!' },
+            },
+          ],
+        })),
+      }),
+    )
+
+  // 会話の upsert に渡る値を、withTenant のテナントと組にして記録する
+  function recordSavedConversations() {
+    const saved: unknown[] = []
+    mockWithTenant.mockImplementation(async (tenantId: string, cb: (tx: unknown) => Promise<unknown>) => {
+      const stop = new Error('stop after first insert')
+      const tx = {
+        insert: () => tx,
+        values: (v: { tenantId: string; pageId: string; customerPsid: string }) => {
+          saved.push({ scope: tenantId, tenantId: v.tenantId, pageId: v.pageId, customerPsid: v.customerPsid })
+          throw stop
+        },
+      }
+      await expect(cb(tx)).rejects.toBe(stop)
+      return null
+    })
+    return saved
+  }
+
+  const savedAs = (suffix: 'a' | 'b') => ({
+    scope: `tenant-${suffix}`,
+    tenantId: `tenant-${suffix}`,
+    pageId: `page-uuid-${suffix}`,
+    customerPsid: `customer-${suffix}`,
+  })
+
+  beforeEach(() => {
+    mockSsm.mockResolvedValue(APP_SECRET)
+    mockWithTenant.mockResolvedValue(null)
+  })
+
+  it('B1: page_id と is_active で絞る', async () => {
+    registerPages(page('a'))
+
+    await receive('a')
+
+    expect(mockDbAdminWhere).toHaveBeenCalledTimes(1)
+    const query = new PgDialect().sqlToQuery(mockDbAdminWhere.mock.calls[0][0] as SQL)
+    expect(query.sql).toBe('("connected_pages"."page_id" = $1 and "connected_pages"."is_active" = $2)')
+    expect(query.params).toEqual(['page-a', true])
+  })
+
+  it('B2: 受信したページのテナントに保存する', async () => {
+    registerPages(page('a'), page('b'))
+    const saved = recordSavedConversations()
+
+    await receive('b')
+
+    expect(mockWithTenant.mock.calls.map((call) => call[0])).toEqual(['tenant-b'])
+    expect(saved).toEqual([savedAs('b')])
+  })
+
+  it('B3: 1 回の受信に 2 ページ分あれば、それぞれのテナントに保存する', async () => {
+    registerPages(page('a'), page('b'))
+    const saved = recordSavedConversations()
+
+    await receive('a', 'b')
+
+    expect(saved).toEqual([savedAs('a'), savedAs('b')])
+  })
+
+  it('B4: 無効なページの受信は処理しない', async () => {
+    registerPages(page('a', false))
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    const res = await receive('a')
+
+    expect(res.statusCode).toBe(200)
+    expect(mockWithTenant).not.toHaveBeenCalled()
+    expect(sqsMock.calls()).toHaveLength(0)
+    expect(logSpy).toHaveBeenCalledWith('unknown_page', { pageId: 'page-a' })
+  })
+
+  it('B5: 無効なページが混ざっていても、残りは処理する', async () => {
+    registerPages(page('a', false), page('b'))
+    const saved = recordSavedConversations()
+
+    const res = await receive('a', 'b')
+
+    expect(res.statusCode).toBe(200)
+    expect(mockWithTenant.mock.calls.map((call) => call[0])).toEqual(['tenant-b'])
+    expect(saved).toEqual([savedAs('b')])
+  })
+})
