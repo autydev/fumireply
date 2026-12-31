@@ -45,9 +45,11 @@ Read the current plan for technology stack, project structure, and workflow conv
 1. 人間必須パスに触れていない
 2. 作成者ではない 2 者のレビューが今の head で完了していて、どちらも高と中が 0 件
    - Claude 作成の PR は Claude のレビュー役と布丁、布丁作成の PR は Claude のレビュー役と作業側の Claude
+   - 実装者が Claude Code で、布丁は PR を作成しただけの場合は、布丁のレビューを「作成者ではない 2 者」の 1 者として数える（2026-12-31 本人決定）
    - 作成者自身の確認と、作成者が起動した AI のレビューは数えない
    - レビューコメントに対象の commit を書く
    - 中以上を指摘したレビュアーが、修正後の head で解消を確認している
+   - Claude と布丁のレビューで高と中が 0 件になった後、Copilot（Balanced）に Request して最終確認する。再レビューは 1 回まで。Copilot は 2 者の代わりではなく、3 者目の最終確認（2026-12-31 本人決定）
 3. CI が成功。`webhook/` か `ai-worker/` を変えた場合は、その型チェックとテストの成功結果も PR にある（CI は実行しないため）
 
 `main` へのマージは本番に自動デプロイされる。
