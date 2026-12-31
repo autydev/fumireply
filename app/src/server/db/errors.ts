@@ -8,12 +8,15 @@
 interface PgErrorLike {
   code?: unknown
   constraint_name?: unknown
+  cause?: unknown
 }
 
+// drizzle は DB のエラーを DrizzleQueryError の cause に入れて投げるので、cause もたどる (#166)
 export function isUniqueViolation(err: unknown, constraint: string): boolean {
   if (typeof err !== 'object' || err === null) return false
   const e = err as PgErrorLike
-  return e.code === '23505' && e.constraint_name === constraint
+  if (e.code === '23505' && e.constraint_name === constraint) return true
+  return isUniqueViolation(e.cause, constraint)
 }
 
 // drizzle が messages.metaMessageId に generate する UNIQUE 制約名。
