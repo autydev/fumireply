@@ -31,7 +31,6 @@ describe.skipIf(!ADMIN_URL)('purgeDraftMetrics (実 DB)', () => {
   })
 
   it('テーブルがないときは 42P01、あるときは 90 日を過ぎた行だけを消す', async () => {
-    expect(1).toBe(2) // ci-probe: #167 の確認用。すぐ戻す
     await expect(purgeDraftMetrics(url)).rejects.toMatchObject({ code: '42P01' })
 
     for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {

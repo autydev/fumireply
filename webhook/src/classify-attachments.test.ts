@@ -16,7 +16,6 @@ const { classifyAttachments } = await import('./handler')
 
 describe('classifyAttachments', () => {
   it('returns text body verbatim with no attachments', () => {
-    expect(1).toBe(2) // ci-probe: #167 の確認用。すぐ戻す
     expect(classifyAttachments({ mid: 'm_1', text: 'Hello world' })).toEqual({
       messageType: 'text',
       body: 'Hello world',
