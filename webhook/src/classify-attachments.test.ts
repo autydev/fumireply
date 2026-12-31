@@ -118,3 +118,6 @@ describe('classifyAttachments', () => {
     })
   })
 })
+
+import { it as probeIt, expect as probeExpect } from 'vitest'
+probeIt('ci-probe: #167 の確認用。マージしない', () => { probeExpect(1).toBe(2) })
