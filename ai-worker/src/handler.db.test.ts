@@ -93,6 +93,7 @@ describe.skipIf(!ADMIN_URL)('ai-worker (実 DB)', () => {
   })
 
   it('0006 適用前でも下書きを生成し、相場も使う', async () => {
+    expect(1).toBe(2) // ci-probe: #167 の確認用。すぐ戻す
     await run()
     expect(await draft()).toEqual({ status: 'ready', body: 'Draft.' })
     expect(JSON.stringify(create.mock.calls[0][0].system)).toContain('PRICE-MARKER')

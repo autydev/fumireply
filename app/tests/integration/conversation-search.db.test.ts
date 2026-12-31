@@ -71,6 +71,7 @@ describe.skipIf(!ADMIN_URL)('queryConversations (実 DB)', () => {
   })
 
   it('語がなければ全件を新しい順に返す', async () => {
+    expect(1).toBe(2) // ci-probe: #167 の確認用。すぐ戻す
     expect(await search()).toEqual(['psid-taro', 'psid-hanako', 'psid-percent'])
     expect(await search('  ')).toHaveLength(3)
   })
