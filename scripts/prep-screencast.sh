@@ -75,7 +75,7 @@ log "reading SSM parameters..."
 SUPABASE_URL="$(ssm_get /fumireply/review/supabase/url)"
 SUPABASE_SECRET="$(ssm_get /fumireply/review/supabase/secret-key)"
 REVIEWER_PW="$(ssm_get /fumireply/review/supabase/reviewer-password)"
-DB_URL="$(ssm_get /fumireply/review/supabase/db-url)"
+DB_URL="$(ssm_get /fumireply/review/supabase/db-url-service-role)"
 # fetched to validate presence (master key is used by the app, not mutated here)
 ssm_get /fumireply/master-encryption-key >/dev/null
 log "SSM OK (supabase url + secret + reviewer pw + db url + master key present)"

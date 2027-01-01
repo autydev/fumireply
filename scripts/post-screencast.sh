@@ -59,7 +59,7 @@ log "mode: $([ "$DRY_RUN" -eq 1 ] && echo DRY-RUN || echo LIVE)  rotate_pw=${ROT
 
 SUPABASE_URL="$(ssm_get /fumireply/review/supabase/url)"
 SUPABASE_SECRET="$(ssm_get /fumireply/review/supabase/secret-key)"
-DB_URL="$(ssm_get /fumireply/review/supabase/db-url)"
+DB_URL="$(ssm_get /fumireply/review/supabase/db-url-service-role)"
 
 USER_ID="$(curl -fsS \
   "${SUPABASE_URL}/auth/v1/admin/users?email=$(printf '%s' "$REVIEWER_EMAIL" | jq -sRr @uri)" \

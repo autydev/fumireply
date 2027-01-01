@@ -27,8 +27,8 @@ function encryptToken(plaintext: string, masterKey: Buffer): Buffer {
 }
 
 async function main() {
-  const databaseUrl = process.env.DATABASE_URL
-  if (!databaseUrl) throw new Error('DATABASE_URL is required')
+  const databaseUrl = process.env.DATABASE_URL_SERVICE_ROLE
+  if (!databaseUrl) throw new Error('DATABASE_URL_SERVICE_ROLE is required')
 
   const pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN
   if (!pageAccessToken) throw new Error('META_PAGE_ACCESS_TOKEN is required')

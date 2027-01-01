@@ -140,7 +140,7 @@
 ## 7. 週次の実行方法
 
 ```bash
-psql "$DATABASE_URL" -f specs/011-p0-metrics/queries.sql
+psql "$DATABASE_URL_SERVICE_ROLE" -f specs/011-p0-metrics/queries.sql
 ```
 
-`DATABASE_URL` は service role の接続文字列。最後の文は 90 日を過ぎた本文を削除する。
+`DATABASE_URL_SERVICE_ROLE` は管理者 (service role) の接続文字列。最後の文は 90 日を過ぎた本文を削除する。

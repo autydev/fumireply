@@ -138,7 +138,7 @@ npm run db:seed:review</code></pre>
 "db:seed:e2e":    "tsx --env-file-if-exists=.env --env-file-if-exists=.env.local src/server/db/seed/e2e.ts"</code></pre>
 
 <div class="callout note">
-  どちらの seed も <strong>postgres superuser 接続</strong> (<code>DATABASE_URL</code>) を使う。アプリ用の anon ロール接続では RLS に阻まれて他テナントの行を作れない / 見えないため。
+  どちらの seed も <strong>管理者の postgres 接続</strong> (<code>DATABASE_URL_SERVICE_ROLE</code>) を使う。<code>db:migrate</code> も同じ接続を使う。アプリ用の anon ロール接続では RLS に阻まれて他テナントの行を作れない / 見えないため。
 </div>
 
 <h2 id="e2e">3. E2E seed (db:seed:e2e)</h2>
@@ -216,7 +216,7 @@ if (existingUser) {
 <p>こちらは「本物の Page Token を 1 つ暗号化して入れる」だけのシンプルな seed。会話やメッセージは作らない (実際の Webhook で埋まる)。</p>
 
 <div class="flow">
-  <div class="step"><div class="num">1</div><div class="body">必須環境変数チェック (<code>DATABASE_URL</code>, <code>META_PAGE_ACCESS_TOKEN</code>, <code>META_PAGE_ID</code>, <code>META_PAGE_NAME</code>)</div></div>
+  <div class="step"><div class="num">1</div><div class="body">必須環境変数チェック (<code>DATABASE_URL_SERVICE_ROLE</code>, <code>META_PAGE_ACCESS_TOKEN</code>, <code>META_PAGE_ID</code>, <code>META_PAGE_NAME</code>)</div></div>
   <div class="arrow">↓</div>
   <div class="step"><div class="num">2</div><div class="body"><code>tenants</code> に <code>(slug='malbek', status='active')</code> を upsert</div></div>
   <div class="arrow">↓</div>
@@ -287,7 +287,7 @@ return Buffer.concat([iv, tag, enc])  // 12 + 16 + N</code></pre>
 <table>
   <thead><tr><th>変数</th><th>必須</th><th>用途</th></tr></thead>
   <tbody>
-    <tr><td><code>DATABASE_URL</code></td><td><span class="pill req">required</span></td><td>postgres superuser 接続 (RLS バイパス)</td></tr>
+    <tr><td><code>DATABASE_URL_SERVICE_ROLE</code></td><td><span class="pill req">required</span></td><td>管理者の postgres 接続 (RLS バイパス)</td></tr>
     <tr><td><code>SUPABASE_URL</code></td><td><span class="pill req">required</span></td><td>auth admin API のエンドポイント</td></tr>
     <tr><td><code>SUPABASE_SECRET_KEY</code></td><td><span class="pill req">required</span></td><td>service_role キー (admin.createUser 用)</td></tr>
     <tr><td><code>E2E_REVIEWER_EMAIL</code></td><td><span class="pill opt">optional</span></td><td>デフォルト <code>reviewer@example.com</code></td></tr>
@@ -303,7 +303,7 @@ return Buffer.concat([iv, tag, enc])  // 12 + 16 + N</code></pre>
 <table>
   <thead><tr><th>変数</th><th>必須</th><th>用途</th></tr></thead>
   <tbody>
-    <tr><td><code>DATABASE_URL</code></td><td><span class="pill req">required</span></td><td>postgres superuser 接続</td></tr>
+    <tr><td><code>DATABASE_URL_SERVICE_ROLE</code></td><td><span class="pill req">required</span></td><td>管理者の postgres 接続</td></tr>
     <tr><td><code>META_PAGE_ACCESS_TOKEN</code></td><td><span class="pill req">required</span></td><td>長命 Page Access Token (平文。実行ホストの環境変数で渡す)</td></tr>
     <tr><td><code>META_PAGE_ID</code></td><td><span class="pill req">required</span></td><td>Facebook Page ID</td></tr>
     <tr><td><code>META_PAGE_NAME</code></td><td><span class="pill req">required</span></td><td>表示用ページ名</td></tr>
